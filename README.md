@@ -39,5 +39,5 @@
 
 ## 関連ドキュメント
 
-- 設置と自動表示の設定をまとめた記事（学食の飾り棚）：Space版ページ内のドキュメント、および Adventar のアドベントカレンダー記事を参照してください
+- 設置と自動表示の設定をまとめた記事（アドベントカレンダー記事）：[学食の飾り棚](https://muse.ai/s/xue-shi-noshi-ripeng-xtxa6xmxf9oxxx0xmt/-0Byom1ztS_PSnY2Et_hPPhs8eOQY6T2qd0xCOyDpzg)
 - セットアップ手順の詳細は `lan-kit/README.md` にあります
