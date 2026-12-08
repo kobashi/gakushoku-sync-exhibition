@@ -66,8 +66,8 @@
  *    放出してリセット。そりと汽車は通過時にプレゼントを落とし、
  *    サイクル内は地面に残る (リセットで消える)。
  *  - 橋にはハッシュで決まる不定期な車 (ヘッドライト付き) が渡る。
- *    灯台のビームは水面の楕円を回るスポット+コーンで、地面と平行な
- *    面を掃くように見せる。小物 (雪だるま／ランタン／ベル／小ツリー) は
+ *    灯台のビームは水平投射: 横向きの間は水平な帯、正面 (手前) を
+ *    向く瞬間は画面全体を光が通過し、背面では帯が弱く短くなる。小物 (雪だるま／ランタン／ベル／小ツリー) は
  *    波紋の前縁が届くと揺れて光る。
  *  - 花火: 約7秒ごとに 1 発 (打ち上げ時刻・位置・大きさ・色は絶対
  *    時刻のハッシュで決定し全台一致)。80 秒のシーン境界では 0.38 秒
@@ -520,21 +520,33 @@ function makeEditionA(env) {
     var A = anchors(vw);
     return zi >= 4 ? A.waterY + H * 0.012 : A.groundY + H * 0.012;
   }
+  // オーブの蓄積位置 (パノラマ座標)。6台目 (港) は灯台の足元ではなく
+  // 小舟の甲板の上 (船の揺れ・漂いに追随する)。
+  function orbBasePos(zi, t, vw) {
+    if (zi === 5) {
+      var sp = shipPos(t / 1000, vw);
+      return { x: sp.x, y: sp.y + H * 0.014 };
+    }
+    var A = anchors(vw);
+    return { x: A[ZONE_KEYS[zi]], y: orbBaseY(zi, vw) };
+  }
   function drawOrbs(t, vw, offsetX) {
     var A = anchors(vw), ts = t / 1000;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (var zi = 0; zi < PANELS; zi++) {
-      var axv = A[ZONE_KEYS[zi]], ax = axv - offsetX;
+      var bp = orbBasePos(zi, t, vw);
+      var axv = bp.x, ax = axv - offsetX;
       if (ax < -80 || ax > W + 80) continue;
-      var baseY = orbBaseY(zi, vw);
+      var baseY = bp.y;
       var count = zoneOrbCount(zi, t, vw);
       var c = zonePassCount(zi, t, vw);
       var k, ox, oy, col;
       if (count === 0 && c > 0) {
         // 放出直後 (2秒間): たまっていた 5 個が舞い上がって消える
         var s = Math.floor(t / CYCLE_MS);
-        var pt = t >= passTimeForSlot(s, axv, vw) ? passTimeForSlot(s, axv, vw) : passTimeForSlot(s - 1, axv, vw);
+        var passX = A[ZONE_KEYS[zi]];
+        var pt = t >= passTimeForSlot(s, passX, vw) ? passTimeForSlot(s, passX, vw) : passTimeForSlot(s - 1, passX, vw);
         var age = (t - pt) / 1000;
         if (age >= 0 && age < 2 && c % ORB_CYCLE === 0) {
           for (k = 0; k < 5; k++) {
@@ -711,17 +723,22 @@ function makeEditionA(env) {
     }
   }
 
-  /* ---------- 灯台ビーム (地面と平行な面を掃く) ---------- */
-  // スポットは水面の楕円の上を回る。手前 (k=1) では大きく明るく、
-  // 奥 (k=0) では小さく暗い。左右の端ではコーンが長く細くなる。
+  /* ---------- 灯台ビーム (水平投射) ---------- */
+  // 光のコーンは水平に回転する。横を向いている間はランプから水平な
+  // 帯が伸び、正面 (手前) を向く瞬間は帯が消えて画面全体を光が通過
+  // する (wash)。背面を向いている間は帯が弱く短くなる。
   function beamSpot(t, vw) {
-    var A = anchors(vw), zw = zoneSpan(), ts = t / 1000;
+    var ts = t / 1000;
     var boost = zoneIntensity(5, t, vw);
     var ang = ts * 0.5 + boost * 1.1 * Math.sin(ts * 2.6);
+    var sn = Math.sin(ang), cs = Math.cos(ang);
+    var front = Math.max(0, sn);
     return {
-      x: A.light + Math.cos(ang) * zw * 0.52,
-      y: A.waterY + H * 0.085 + Math.sin(ang) * H * 0.052,
-      k: (Math.sin(ang) + 1) / 2,
+      dir: cs < 0 ? -1 : 1,           // 帯の伸びる向き (画面の左右)
+      side: Math.abs(cs),             // 横向きの度合い 0..1
+      front: front,                   // 正面 (手前) の度合い 0..1
+      back: Math.max(0, -sn),         // 背面の度合い 0..1
+      wash: front * front * front,    // 画面全体を通過する光の強さ 0..1
       ang: ang, boost: boost
     };
   }
@@ -1514,13 +1531,24 @@ function makeEditionA(env) {
     drawCarsOnBridge(t, ts, vw, offsetX);
   }
 
+  // 小舟の位置 (パノラマ座標)。y は甲板 (船体の上面) の高さ。
+  // 港の描画と、6台目のオーブの蓄積場所 (drawOrbs) で共用する。
+  function shipPos(ts, vw) {
+    var zw = zoneSpan(), A = anchors(vw);
+    return {
+      x: zoneCenter(5) - zw * 0.30 + Math.sin(ts * 0.07) * zw * 0.02,
+      y: A.waterY + H * 0.028 + Math.sin(ts * 0.9) * 2.5
+    };
+  }
+
   // (6) 港と灯台。反応: ビームが太く速く回り、水面に光の道と波紋 (GL)
   function drawHarbor(P, I5, ts, t, vw, offsetX) {
     var zw = zoneSpan(), A = anchors(vw);
     var lx = A.light - offsetX, wy = A.waterY;
     // 小舟
-    var bx = zoneCenter(5) - zw * 0.30 + Math.sin(ts * 0.07) * zw * 0.02 - offsetX;
-    var by = wy + H * 0.028 + Math.sin(ts * 0.9) * 2.5;
+    var shp = shipPos(ts, vw);
+    var bx = shp.x - offsetX;
+    var by = shp.y;
     if (bx > -zw * 0.3 && bx < W + zw * 0.3) {
       ctx.fillStyle = 'rgba(20,30,50,0.35)';
       ctx.fillRect(bx - zw * 0.075, by + H * 0.026, zw * 0.15, 3);
@@ -1540,35 +1568,35 @@ function makeEditionA(env) {
       ctx.fillStyle = rgba([255, 214, 130], 0.9 * P.illum);
       ctx.beginPath(); ctx.arc(bx - zw * 0.055, by - H * 0.012, 2.6, 0, Math.PI * 2); ctx.fill();
     }
-    if (lx < -zw * 0.6 || lx > W + zw * 0.6) return;
-    // ビーム: 地面と平行な面を掃く。水面の楕円をスポットが回り、
-    // ランプとスポットを半透明のコーンで結ぶ (塔より先に描いて隠れる部分を作る)
+    // ビーム (水平投射): 正面を向く瞬間は画面全体を光が通過する。
+    // 灯台が画面外にある台でも効くよう、画面外判定より前に描く。
     var bs = beamSpot(t, vw);
-    var bsx = bs.x - offsetX, bsy = bs.y;
     var lampY0 = H * 0.335 - H * 0.028;
-    var spotRx = H * (0.030 + 0.052 * bs.k) * (1 + 0.45 * I5);
-    var spotRy = spotRx * 0.34;
-    var coneA = (0.05 + 0.11 * bs.k) * (0.35 + 0.65 * P.illum) * (1 + 0.7 * I5);
-    if (bsx > -zw * 0.9 && bsx < W + zw * 0.9) {
-      var cg2 = ctx.createLinearGradient(lx, lampY0, bsx, bsy);
-      cg2.addColorStop(0, 'rgba(255,240,190,' + (coneA * 1.7).toFixed(3) + ')');
-      cg2.addColorStop(1, 'rgba(255,240,190,' + coneA.toFixed(3) + ')');
-      ctx.fillStyle = cg2;
-      ctx.beginPath();
-      ctx.moveTo(lx, lampY0);
-      ctx.lineTo(bsx, bsy - spotRy);
-      ctx.lineTo(bsx, bsy + spotRy);
-      ctx.closePath(); ctx.fill();
-      // スポット (手前ほど大きく明るく、奥では小さく暗い)
+    if (bs.wash > 0.01) {
       ctx.save();
-      ctx.translate(bsx, bsy);
-      ctx.scale(1, spotRy / spotRx);
-      var sg = ctx.createRadialGradient(0, 0, 0, 0, 0, spotRx);
-      sg.addColorStop(0, 'rgba(255,244,200,' + (0.30 + 0.38 * bs.k).toFixed(3) + ')');
-      sg.addColorStop(1, 'rgba(255,244,200,0)');
-      ctx.fillStyle = sg;
-      ctx.beginPath(); ctx.arc(0, 0, spotRx, 0, Math.PI * 2); ctx.fill();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(255,244,205,' + (0.13 * bs.wash * (0.35 + 0.65 * P.illum) * (1 + 0.5 * I5)).toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, H);
       ctx.restore();
+    }
+    if (lx < -zw * 0.6 || lx > W + zw * 0.6) return;
+    // 横向きの帯: ランプから水平に伸びる光のコーンを真横から見た形。
+    // 塔より先に描く (根元が塔に隠れる)。背面を向く間は弱く短い。
+    var bandLen = zw * 0.66 * bs.side;
+    var bandA = 0.17 * bs.side * (1 - 0.62 * bs.back) * (0.35 + 0.65 * P.illum) * (1 + 0.7 * I5);
+    if (bandLen > 6 && bandA > 0.004) {
+      var ex = lx + bs.dir * bandLen;
+      var bh0 = H * 0.005, bh1 = H * (0.016 + 0.014 * bs.side);
+      var bg2 = ctx.createLinearGradient(lx, 0, ex, 0);
+      bg2.addColorStop(0, 'rgba(255,240,190,' + bandA.toFixed(3) + ')');
+      bg2.addColorStop(1, 'rgba(255,240,190,0)');
+      ctx.fillStyle = bg2;
+      ctx.beginPath();
+      ctx.moveTo(lx, lampY0 - bh0);
+      ctx.lineTo(ex, lampY0 - bh1);
+      ctx.lineTo(ex, lampY0 + bh1);
+      ctx.lineTo(lx, lampY0 + bh0);
+      ctx.closePath(); ctx.fill();
     }
     // 岩場
     ctx.fillStyle = rgb(mixc(P.ground, [8, 8, 12], 0.45));
@@ -1944,6 +1972,8 @@ function makeEditionA(env) {
         return GLFX.testState(t, eventPos(vw, t), off, vw, activeRipples(t, vw), 0);
       },
       orbs: function (zi, t) { return zoneOrbCount(zi, t, viewWidth()); },
+      orbBase: function (zi, t) { return orbBasePos(zi, t, viewWidth()); },
+      shipPos: function (t) { return shipPos(t / 1000, viewWidth()); },
       passCount: function (zi, t) { return zonePassCount(zi, t, viewWidth()); },
       passTime: function (s, x) { return passTimeForSlot(s, x, viewWidth()); },
       gifts: function (zi, t) { return zoneGifts(zi, t, viewWidth()); },
@@ -1988,8 +2018,8 @@ function makeEditionA(env) {
  *    最大レベルの次の通過で 0 に戻る。そりと汽車は通過時にプレゼントを
  *    落とし、サイクル内は地面に残る (リセットで消える)。
  *  - 橋にはハッシュで決まる不定期な車 (ヘッドライト付き) が渡る。
- *    灯台のビームは水面の楕円を回るスポット+コーンで、地面と平行な
- *    面を掃くように見せる。小物 (ランタン等) は波紋の前縁が届くと揺れる。
+ *    灯台のビームは水平投射: 横向きの間は水平な帯、正面 (手前) を
+ *    向く瞬間は画面全体を光が通過し、背面では帯が弱く短くなる。小物 (ランタン等) は波紋の前縁が届くと揺れる。
  *  - 花火: 各シーンの最後の 12 秒に通常連発、ゾーンの蓄積が最大に
  *    達した通過と そり/汽車の中央通過では祝祭連発。玉の上昇・開花は
  *    すべて (t - 打ち上げ時刻) の関数。反応中はモチーフに光の柱と
@@ -2594,17 +2624,22 @@ function makeEditionB(env) {
     }
   }
 
-  /* ---------- 灯台ビーム (地面と平行な面を掃く) ---------- */
-  // スポットは水面の楕円の上を回る。手前 (k=1) では大きく明るく、
-  // 奥 (k=0) では小さく暗い。左右の端ではコーンが長く細くなる。
+  /* ---------- 灯台ビーム (水平投射) ---------- */
+  // 光のコーンは水平に回転する。横を向いている間はランプから水平な
+  // 帯が伸び、正面 (手前) を向く瞬間は帯が消えて画面全体を光が通過
+  // する (wash)。背面を向いている間は帯が弱く短くなる。
   function beamSpot(t, vw) {
-    var A = anchors(vw), zw = zoneSpan(), ts = t / 1000;
+    var ts = t / 1000;
     var boost = zoneIntensity(5, t, vw);
     var ang = ts * 0.5 + boost * 1.1 * Math.sin(ts * 2.6);
+    var sn = Math.sin(ang), cs = Math.cos(ang);
+    var front = Math.max(0, sn);
     return {
-      x: A.light + Math.cos(ang) * zw * 0.52,
-      y: A.waterY + H * 0.085 + Math.sin(ang) * H * 0.052,
-      k: (Math.sin(ang) + 1) / 2,
+      dir: cs < 0 ? -1 : 1,           // 帯の伸びる向き (画面の左右)
+      side: Math.abs(cs),             // 横向きの度合い 0..1
+      front: front,                   // 正面 (手前) の度合い 0..1
+      back: Math.max(0, -sn),         // 背面の度合い 0..1
+      wash: front * front * front,    // 画面全体を通過する光の強さ 0..1
       ang: ang, boost: boost
     };
   }
@@ -3407,35 +3442,35 @@ function makeEditionB(env) {
       ctx.fillStyle = rgba([255, 214, 130], 0.9 * P.illum);
       ctx.beginPath(); ctx.arc(bx - zw * 0.055, by - H * 0.012, 2.6, 0, Math.PI * 2); ctx.fill();
     }
-    if (lx < -zw * 0.6 || lx > W + zw * 0.6) return;
-    // ビーム: 地面と平行な面を掃く。水面の楕円をスポットが回り、
-    // ランプとスポットを半透明のコーンで結ぶ (塔より先に描いて隠れる部分を作る)
+    // ビーム (水平投射): 正面を向く瞬間は画面全体を光が通過する。
+    // 灯台が画面外にある台でも効くよう、画面外判定より前に描く。
     var bs = beamSpot(t, vw);
-    var bsx = bs.x - offsetX, bsy = bs.y;
     var lampY0 = H * 0.335 - H * 0.028;
-    var spotRx = H * (0.030 + 0.052 * bs.k) * (1 + 0.45 * I5);
-    var spotRy = spotRx * 0.34;
-    var coneA = (0.05 + 0.11 * bs.k) * (0.35 + 0.65 * P.illum) * (1 + 0.7 * I5);
-    if (bsx > -zw * 0.9 && bsx < W + zw * 0.9) {
-      var cg2 = ctx.createLinearGradient(lx, lampY0, bsx, bsy);
-      cg2.addColorStop(0, 'rgba(255,240,190,' + (coneA * 1.7).toFixed(3) + ')');
-      cg2.addColorStop(1, 'rgba(255,240,190,' + coneA.toFixed(3) + ')');
-      ctx.fillStyle = cg2;
-      ctx.beginPath();
-      ctx.moveTo(lx, lampY0);
-      ctx.lineTo(bsx, bsy - spotRy);
-      ctx.lineTo(bsx, bsy + spotRy);
-      ctx.closePath(); ctx.fill();
-      // スポット (手前ほど大きく明るく、奥では小さく暗い)
+    if (bs.wash > 0.01) {
       ctx.save();
-      ctx.translate(bsx, bsy);
-      ctx.scale(1, spotRy / spotRx);
-      var sg = ctx.createRadialGradient(0, 0, 0, 0, 0, spotRx);
-      sg.addColorStop(0, 'rgba(255,244,200,' + (0.30 + 0.38 * bs.k).toFixed(3) + ')');
-      sg.addColorStop(1, 'rgba(255,244,200,0)');
-      ctx.fillStyle = sg;
-      ctx.beginPath(); ctx.arc(0, 0, spotRx, 0, Math.PI * 2); ctx.fill();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(255,244,205,' + (0.13 * bs.wash * (0.35 + 0.65 * P.illum) * (1 + 0.5 * I5)).toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, H);
       ctx.restore();
+    }
+    if (lx < -zw * 0.6 || lx > W + zw * 0.6) return;
+    // 横向きの帯: ランプから水平に伸びる光のコーンを真横から見た形。
+    // 塔より先に描く (根元が塔に隠れる)。背面を向く間は弱く短い。
+    var bandLen = zw * 0.66 * bs.side;
+    var bandA = 0.17 * bs.side * (1 - 0.62 * bs.back) * (0.35 + 0.65 * P.illum) * (1 + 0.7 * I5);
+    if (bandLen > 6 && bandA > 0.004) {
+      var ex = lx + bs.dir * bandLen;
+      var bh0 = H * 0.005, bh1 = H * (0.016 + 0.014 * bs.side);
+      var bg2 = ctx.createLinearGradient(lx, 0, ex, 0);
+      bg2.addColorStop(0, 'rgba(255,240,190,' + bandA.toFixed(3) + ')');
+      bg2.addColorStop(1, 'rgba(255,240,190,0)');
+      ctx.fillStyle = bg2;
+      ctx.beginPath();
+      ctx.moveTo(lx, lampY0 - bh0);
+      ctx.lineTo(ex, lampY0 - bh1);
+      ctx.lineTo(ex, lampY0 + bh1);
+      ctx.lineTo(lx, lampY0 + bh0);
+      ctx.closePath(); ctx.fill();
     }
     // 岩場
     ctx.fillStyle = rgb(mixc(P.ground, [8, 8, 12], 0.45));
@@ -3948,25 +3983,30 @@ function makeInteractive(env) {
   /* ---------- 決定的な仕掛け: 裏テーマ「違和感」 (ポリリズム) ----------
    * 通常表示では一切説明しない。debug=1 のときだけ周期と予定を表示する。
    *
-   * 周期設計: 1 拍 = 2 秒 (約 30 BPM) を単位とするポリリズム。
-   * 5 要素の周期は 2・3・4・5・7 拍 (小さい拍数ほど頻繁):
-   *   落ちる湯気の増加 : 2 拍 ( 4 秒) — 最も頻繁・最も目立たない視覚系
-   *   ベルの半拍遅れ   : 3 拍 ( 6 秒) — ベル系で最も subtle
-   *   世界の瞬き       : 4 拍 ( 8 秒) — 視覚系
-   *   ベルの音程ずれ   : 5 拍 (10 秒)
-   *   フレーズ短調化   : 7 拍 (14 秒) — 最も稀 (フレーズ末尾でしか顕れない)
+   * 周期設計: 1 拍 = 1 秒 (60 BPM) を単位とするポリリズム。
+   * 5 要素の周期は 2・3・4・5・7 拍 = そのまま 2・3・4・5・7 秒
+   * (小さい拍数ほど頻繁)。全台グローバルな発火では気が付かれにく
+   * かったため、各要素を担当台に割り当てた台別発火にする:
+   *   台1: 落ちる湯気の増加 (2 拍 = 2 秒) — 台1 の範囲だけに落ちる
+   *   台2: ベルの半拍遅れ   (3 拍 = 3 秒) — 台2 が鳴らす音だけが遅れる
+   *   台3: 世界の瞬き       (4 拍 = 4 秒) — 台3 の電球群だけが止まる
+   *   台4: ベルの音程ずれ   (5 拍 = 5 秒) — 台4 が鳴らす音だけがずれる
+   *   台5: フレーズ短調化   (7 拍 = 7 秒) — 台5 担当フレーズの末尾だけ短調化
+   *   台6: 基礎拍           (1 拍 = 1 秒) — ごく小さな明滅で全体の物差し
    * 発生判定の単位は枠内ローカルの 1 秒 (tick = floor(elapsed))。
-   * 全要素は共通の位相 φ (枠ごとにシードで 60〜540 秒) を共有し、
-   * elapsed ≡ φ (mod 周期) で発火する。周期の最小公倍数は
-   * 420 拍 = 840 秒なので、全要素の一致 (クライマックス) は
-   * φ + 840k のみ。枠 (600〜690 秒) より 840 が大きいため、
-   * φ を枠内に置けばクライマックスは各枠ちょうど 1 回になる。
+   * 5 要素は共通の位相 φ を共有し、elapsed ≡ φ (mod 周期) で発火する。
+   * 周期の最小公倍数は 420 拍 = 420 秒なので、全要素の一致
+   * (クライマックス) は φ + 420k のみ。420 は枠 (600〜690 秒) より
+   * 短いため、φ は「次の一致 φ+420 が枠外に出て、前の一致 φ-420 も
+   * 枠外 (負) になる」範囲 (枠長-390 〜 390 秒) にシードで置き、
+   * クライマックスは各枠ちょうど 1 回に保つ。クライマックスの間は台別制限が外れ、
+   * 従来どおり 6 台全部で全要素が同時に立つ。
    * 部分一致は各周期の公倍数で豊富に起こる (例: 湯気と瞬きは
-   * 8 秒ごと、遅れと音程ずれは 30 秒ごとに重なる)。
-   * ベル系のアーム (遅れ・音程ずれ・短調化) は周期が短い分、
-   * 発火から周期の半分だけ有効な「有効窓」を持つ: 窓を過ぎた
-   * アームは失効するので、違和感は頻繁だが毎回は乗らない。
-   * 強さは通常時の微かさのまま。
+   * 4 秒ごと、遅れと音程ずれは 15 秒ごとに重なる)。
+   * ベル系のアーム (遅れ・音程ずれ・短調化) は、発火から周期の半分
+   * だけ有効な「有効窓」を持つ: 窓を過ぎたアームは失効するので、
+   * 違和感は頻繁だが毎回は乗らない。アームの消費も担当台の音に
+   * 限る (担当外の台の音はアームを消費しない)。
    * 常駐型 (ズレ電球 / 白電球カウントダウン / オーロラ帯) は
    * クライマックスの 6 秒間だけ際立つ形で参加する。 */
   var TOTAL_BULBS = PANELS * 3 * 8;
@@ -3980,13 +4020,17 @@ function makeInteractive(env) {
     for (i = 0; i < order.length; i++) whiteRank[order[i]] = i;
   }
   var DIS_TICK_S = 1;   // 発生判定の単位は 1 秒
-  var DIS_BEAT_S = 2;   // 1 拍 = 2 秒 (約 30 BPM)
-  var DIS_LOOP_S = 840; // 全要素の一致間隔 = LCM(2,3,4,5,7) 拍 = 420 拍 = 840 秒
-  // 要素ごとの周期 (拍): 頻繁な側は視覚系、長い側はベル系に割り当てる
+  var DIS_BEAT_S = 1;   // 1 拍 = 1 秒 (60 BPM)
+  var DIS_LOOP_S = 420; // 全要素の一致間隔 = LCM(2,3,4,5,7) 拍 = 420 拍 = 420 秒
+  // 要素ごとの周期 (拍 = 秒): 頻繁な側は視覚系、長い側はベル系に割り当てる
   var DIS_BEATS = { fall: 2, late: 3, blink: 4, detune: 5, minor: 7 };
-  var DIS_PERIODS = { blink: 8, fall: 4, late: 6, detune: 10, minor: 14 };       // 秒 (= 拍 × 2)
-  var DIS_COUNTS = { blink: 105, fall: 210, late: 140, detune: 84, minor: 60 };  // 840 秒あたりの発火回数
+  var DIS_PERIODS = { blink: 4, fall: 2, late: 3, detune: 5, minor: 7 };          // 秒 (= 拍 × 1)
+  var DIS_COUNTS = { blink: 105, fall: 210, late: 140, detune: 84, minor: 60 };  // 420 秒あたりの発火回数
   var DIS_ARM_FRAC = 0.5;   // アームの有効窓 = 周期 × この割合 (過ぎたら失効)
+  // 台別割り当て (0 始まりのパネル番号): 湯気=台1 / 遅れ=台2 / 瞬き=台3 /
+  // 音程ずれ=台4 / 短調化=台5。台6 は基礎拍 (baseBeatAt) を受け持つ。
+  var DIS_PANEL = { fall: 0, late: 1, blink: 2, detune: 3, minor: 4 };
+  var DIS_BASE_PANEL = 5;   // 台6: 基礎拍
   function dissonancePlan(info) {
     var seed = slotSeed(info);
     var d = new Date(info.start);
@@ -3999,13 +4043,22 @@ function makeInteractive(env) {
     plan.slowDir = rnd(seed * 61 + 1) > 0.5 ? 1 : -1;
     // 白く灯る電球の数 = クリスマスまでの日数 (12/1 -> 25 個, 12/25 -> 1 個)
     plan.whiteCount = (d.getMonth() === 11) ? (26 - d.getDate()) : 0;
-    // 全要素共通の位相 φ (枠ごとにシードで決まる 60〜540 秒)。
+    // 全要素共通の位相 φ (枠ごとにシードで決まる)。
     // 各要素は elapsed ≡ φ (mod 周期) で発火し、offset は φ を周期で
-    // 割った剰余として持つ。全要素が一致するのは φ + 840k のみで、
-    // それがクライマックス。840 は最長枠 (690 秒) より大きく、
-    // φ は枠内 (60〜540 < 600) にあるため、クライマックスは
-    // 各枠ちょうど 1 回だけ入る。
-    plan.phase = 60 + Math.floor(rnd(seed * 67 + 11) * 481);
+    // 割った剰余として持つ。全要素が一致するのは φ + 420k のみで、
+    // それがクライマックス。全一致周期 (420 秒) は枠 (600〜690 秒)
+    // より短いため、φ を枠内のどこにでも置くと 2 回入る枠が出る。
+    // 一致は φ+420k (k は整数) のすべてに起こるので、枠内が 1 回に
+    // なる条件は「φ+420 が枠外」かつ「φ-420 が枠外 (負)」の両立:
+    // 枠長-420 < φ < 420。余白を 30 秒ずつ取って
+    // 枠長-390 <= φ <= 390 の範囲にシードで置く (枠長 <= 690 なら
+    // 下限 <= 300 < 390 で範囲は常に存在する)。クライマックスは
+    // 枠の中央帯 (210〜390 秒付近) に来る。
+    var durS = (info.end - info.start) / 1000;
+    if (!(durS > 0)) durS = 640;
+    var phiLo = durS - DIS_LOOP_S + 30; if (phiLo < 30) phiLo = 30;
+    var phiHi = DIS_LOOP_S - 30; if (phiHi < phiLo + 60) phiHi = phiLo + 60;
+    plan.phase = phiLo + Math.floor(rnd(seed * 67 + 11) * (phiHi - phiLo));
     plan.offBlink = plan.phase % DIS_PERIODS.blink;
     plan.offFall = plan.phase % DIS_PERIODS.fall;
     plan.offLate = plan.phase % DIS_PERIODS.late;
@@ -4066,6 +4119,23 @@ function makeInteractive(env) {
     if (climaxStartAt(plan, elapsedS) >= 0) return 4;
     var lf = disLastFire(plan, 'fall', elapsedS);
     return (lf >= 0 && elapsedS - lf < DIS_PERIODS.fall * DIS_ARM_FRAC) ? 2 : 0;
+  }
+  // 台6 の基礎拍: 1 拍 (1 秒) ごとの小さな明滅の強さ 0..1 (拍頭で 1、
+  // 拍の終わりに向けて減衰)。枠内 elapsed の純粋関数なので全台で一致し、
+  // 台6 の電球だけが共通の拍で明滅する (他の台の周期を読む物差し)。
+  function baseBeatAt(elapsedS) {
+    var f = elapsedS % DIS_BEAT_S;
+    if (f < 0) f += DIS_BEAT_S;
+    var u = f / DIS_BEAT_S;
+    return Math.pow(1 - u, 3);
+  }
+  // 落ちる湯気の粒の仮想座標 x: 担当は台1 のみ (台1 の可視範囲の内側に
+  // 収める)。クライマックスの間だけ全台に広がる。ts は絶対時刻 (秒)。
+  function fallSteamX(sd, ts, plan, elapsedS, vw) {
+    var sway = Math.sin(ts * 0.24 + sd);
+    if (climaxStartAt(plan, elapsedS) >= 0) return rnd(sd + 2) * vw + sway * vw * 0.012;
+    var span = zoneSpan();
+    return span * 0.02 + rnd(sd + 2) * span * 0.96 + sway * span * 0.012;
   }
   // debug 用: elapsedS より後で最初の発生秒。無ければ -1
   function disNext(plan, kind, elapsedS) {
@@ -4330,6 +4400,9 @@ function makeInteractive(env) {
   // 消費する。アームは「有効期限 (枠内 elapsed 秒)」で保持し、発火から
   // 周期の半分 (DIS_ARM_FRAC) を過ぎると失効する (短い周期でも全音に
   // 乗らないための窓)。立つ時刻は絶対時刻から決定的に決まるため全台で一致する。
+  // 台別割り当て: 遅れは台2 の音、音程ずれは台4 の音、短調化は台5 担当
+  // フレーズの末尾でのみ消費される (担当外の音はアームを消費しない)。
+  // クライマックスの間だけ台別制限が外れる。
   var armLateUntil = 0, armDetuneUntil = 0, armMinorUntil = 0;
   var lastDisTick = -1, climaxRungFor = {};
   function playNote(idx, vol, delaySec, decay, fmult, minorLast) {
@@ -4337,9 +4410,13 @@ function makeInteractive(env) {
     if (isPanel && noteOwner(idx) !== panel) return false;
     var f = SCALE[((idx % SCALE.length) + SCALE.length) % SCALE.length] * (fmult || 1);
     var dl = delaySec || 0;
-    // 仕掛け: 有効窓内のアームをこの 1 音に適用 (遅れ優先、1 音に 1 つまで)
-    if (curElapsed < armLateUntil) { armLateUntil = 0; dl += 0.22; }
-    else if (curElapsed < armDetuneUntil) { armDetuneUntil = 0; f *= 1.018; }
+    // 仕掛け: 有効窓内のアームをこの 1 音に適用 (遅れ優先、1 音に 1 つまで)。
+    // 台別割り当てにより、遅れは台2 の音・音程ずれは台4 の音でのみ消費する。
+    // クライマックスの間は全台で全要素が同時に立つため、台別制限を外す。
+    var owner = noteOwner(idx);
+    var inClimax = curPlan && climaxStartAt(curPlan, curElapsed) >= 0;
+    if (curElapsed < armLateUntil && (inClimax || owner === DIS_PANEL.late)) { armLateUntil = 0; dl += 0.22; }
+    else if (curElapsed < armDetuneUntil && (inClimax || owner === DIS_PANEL.detune)) { armDetuneUntil = 0; f *= 1.018; }
     if (minorLast) f *= 0.944;
     bell(f, vol, dl, decay);
     return true;
@@ -4351,9 +4428,14 @@ function makeInteractive(env) {
       if (list.length >= noteLimit) break;
       list.push(motif.notes[i]);
     }
+    // 短調化は台5 が受け持つフレーズ (末尾の音の担当が台5) でのみ消費する。
+    // フレーズのローテーション自体は従来どおり。クライマックスの
+    // フレーズは従来どおり末尾に短調化が乗る (台別制限を外す)。
+    var inClimax = curPlan && climaxStartAt(curPlan, curElapsed) >= 0;
     for (var j = 0; j < list.length; j++) {
       var isLast = j === list.length - 1;
-      var minorArmed = isLast && curElapsed < armMinorUntil;
+      var minorArmed = isLast && curElapsed < armMinorUntil &&
+        (inClimax || noteOwner(list[j][0]) === DIS_PANEL.minor);
       var played = playNote(list[j][0], vol, (whenDelay || 0) + list[j][1] * motif.beat, 3.4, 1, minorArmed);
       if (minorArmed && played) armMinorUntil = 0;
     }
@@ -4784,10 +4866,13 @@ function makeInteractive(env) {
     var vw = viewWidth(), off = myOffsetX();
     var ts = t / 1000;
     var elapsedS = info.elapsed / 1000;
-    // 仕掛け: 「世界の瞬き」— 周期 tick の頭で約 1.1 秒だけ瞬きの位相を止める
+    // 仕掛け: 「世界の瞬き」— 周期 tick の頭で約 1.1 秒だけ瞬きの位相を止める。
+    // 台別割り当てにより凍結するのは台3 の電球群だけ (他台の電球・LED反応は
+    // 生きた時計で瞬き続ける)。クライマックスの間は全台の電球が止まる。
+    // 星とモートは会場全体の要素として生きた時計を使う。
     var blinkStart = blinkStartAt(plan, elapsedS);
-    var twT = blinkStart >= 0 ? info.start + blinkStart * 1000 : t;
-    var twTs = twT / 1000;
+    var twTs = ts;
+    var twTsFrozen = blinkStart >= 0 ? (info.start + blinkStart * 1000) / 1000 : ts;
     var groundY = H * 0.70;
     var bright = ch.bright * ph.def.bright * (0.82 + 0.45 * bustle);
     var seasonRich = 0.55 + 0.45 * sP;
@@ -4854,7 +4939,7 @@ function makeInteractive(env) {
     drawAuroraBand(aurora.cx, aurora.hw, H * 0.10, H * 0.68, auroraA, ts, off, H * 0.045);
 
     drawSteam(t, ch, ph, theme, vw, off, bright, plan, elapsedS);
-    drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS);
+    drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS, twTsFrozen);
     drawFlow(t, info, ch, ph, vw, off, bright);
     drawMotes(t, ph, theme, vw, off, bright, twTs);
     drawWaves(t, vw, off, bright);
@@ -4868,7 +4953,8 @@ function makeInteractive(env) {
   /* 湯気: 下辺から立ちのぼる柔らかい光の粒子 */
   function drawSteam(t, ch, ph, theme, vw, off, bright, plan, elapsedS) {
     var ts = t / 1000;
-    // 落ちる粒: 常駐分 + 周期分 (瞬きと同期する tick で増え、クライマックスで最大)
+    // 落ちる粒: 常駐分 + 周期分 (周期 tick で増え、クライマックスで最大)。
+    // 落ちる範囲は台1 のみ (クライマックスの間だけ全台に広がる)。
     var fallCount = plan.fallSteam + fallExtraAt(plan, elapsedS);
     var amount = ph.def.steam * (0.45 + 1.25 * bustle) * (theme === 0 ? 1.5 : 1.0);
     var N = Math.floor(26 + 60 * clamp(amount, 0, 1.6) / 1.6);
@@ -4877,11 +4963,12 @@ function makeInteractive(env) {
       var sd = i * 13.7 + 5;
       var period = 9 + rnd(sd) * 8;
       var ph1 = ((ts / period + rnd(sd + 1)) % 1);
-      var bx = rnd(sd + 2) * vw + Math.sin(ts * 0.24 + sd) * vw * 0.012;
+      // 仕掛け: 最初の数粒だけは下向きに落ちる (x は台1 の範囲に限る)
+      var falling = i < fallCount;
+      var bx = falling ? fallSteamX(sd, ts, plan, elapsedS, vw)
+                       : rnd(sd + 2) * vw + Math.sin(ts * 0.24 + sd) * vw * 0.012;
       var lx = bx - off;
       if (lx < -90 || lx > W + 90) continue;
-      // 仕掛け: 最初の数粒だけは下向きに落ちる
-      var falling = i < fallCount;
       var y = falling ? H * (0.30 + ph1 * 0.52) : H * (1.0 - ph1 * 0.55);
       var size = (34 + rnd(sd + 3) * 66) * (0.7 + ph1 * 0.9) * (falling ? 0.55 : 1);
       var a = Math.sin(Math.PI * ph1) * 0.16 * clamp(amount, 0, 1.4) * bright * (falling ? 0.8 : 1);
@@ -4903,8 +4990,10 @@ function makeInteractive(env) {
    *   動きの重心に近い電球ほど強い。
    * - ざわめき: 全体の瞬きの深さが bustle で深くなる (個別電球に効く)。
    * - 拍手: 起点の台から瞬きのパルスがマトリクス全体へ伝播する。
-   * 揺らめき・明滅の位相はすべて twTs (世界の瞬きで凍る時計) 基準なので、
-   * 凍結の間は反応系の瞬きも止まり、ベースラインに対して凍結が際立つ。 */
+   * 揺らめき・明滅の位相はすべて台ごとの twTs 基準: 台3 の電球だけが
+   * 「世界の瞬き」で凍る時計を使い (クライマックス中は全台)、他台は
+   * 生きた時計。台3 では凍結の間は反応系の瞬きも止まる。
+   * 台6 の電球には基礎拍 (1 秒ごとの小さな明滅) が乗る。 */
   function zoneSenseAt(z, t) {
     if (sensor.demo) { var d0 = demoSignal(z, t); return { motion: d0.motion, cx: d0.cx }; }
     if (isPanel && z === panel) return { motion: sensor.motion, cx: sensor.cx };
@@ -4975,12 +5064,14 @@ function makeInteractive(env) {
     var slowLift = (P.inClimax ? 0.13 : 0.08) * Math.max(0, 1 - Math.abs(bvx - P.slowX) / (zoneStep() * AURORA_HW_PANELS));
     var rt = bulbReact(bvx, bi, P.twTs, P.rc);
     var twkE = locked ? twk : clamp(0.5 + (twk - 0.5) * rt.depth, -0.2, 1.25);
+    // 台6 の基礎拍: 1 秒ごとの小さな明滅 (通常時は目立たない振幅)
+    var beat = (z === DIS_BASE_PANEL) ? baseBeatAt(P.elapsedS) : 0;
     var on = (0.30 + 0.55 * twkE + P.act * 0.75 + P.rc.bustleV * 0.15 + slowLift +
-              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu) * P.bright;
-    var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7));
-    var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu);
+              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.085 * beat) * P.bright;
+    var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7)) * (1 + 0.02 * beat);
+    var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu + 0.05 * beat);
     return { on: on, twk: twk, twkE: twkE, radMul: radMul, glowMul: glowMul,
-             isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift };
+             isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift, beat: beat };
   }
   // 検証用: 時刻 t における電球 gidx の状態を、描画と同じ計算で返す
   function bulbProbe(gidx, t) {
@@ -4991,10 +5082,13 @@ function makeInteractive(env) {
     var ch = slotChar(info), ph = phaseAt(info);
     var elapsedS = info.elapsed / 1000;
     var blinkStart = blinkStartAt(plan, elapsedS);
-    var twTs = (blinkStart >= 0 ? info.start + blinkStart * 1000 : t) / 1000;
     var slotDurS = (info.end - info.start) / 1000;
     var aurora = auroraBandAt(plan, elapsedS, slotDurS);
     var z = Math.floor(gidx / 24);
+    // 瞬きの凍結時計は台3 (とクライマックス中の全台) の電球だけに使う
+    var cStart0 = climaxStartAt(plan, elapsedS);
+    var twTs = ((z === DIS_PANEL.blink || cStart0 >= 0) && blinkStart >= 0)
+      ? (info.start + blinkStart * 1000) / 1000 : t / 1000;
     var bvx = z * zoneStep() + zoneSpan() * ((gidx % 8) + 0.5) / 8;
     var zs = zoneSenseAt(z, t);
     var rc = { slowX: aurora.cx, claps: activeClapsAt(t), vw: viewWidth(), bustleV: bustle,
@@ -5006,11 +5100,12 @@ function makeInteractive(env) {
       cStart: cStart, elapsedS: elapsedS, slowX: aurora.cx, act: E[z], bright: bright, rc: rc });
     return { on: core.on, twk: core.twk, twkE: core.twkE, depth: core.rt.depth, agit: core.rt.agit,
              shim: core.rt.shim, wf: core.rt.wf, pu: core.rt.pu, L: core.rt.L,
-             proxBand: core.rt.proxBand, blink: blinkStart >= 0, act: E[z], bustle: bustle };
+             proxBand: core.rt.proxBand, blink: blinkStart >= 0, twTs: twTs, beat: core.beat || 0,
+             zone: z, act: E[z], bustle: bustle };
   }
 
   /* 電球のガーランド (ゾーンごとに 3 段) */
-  function drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS) {
+  function drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS, twTsFrozen) {
     var rows = [0.30, 0.43, 0.56];
     var seasonRich = 0.55 + 0.45 * sP;
     // クライマックス窓: 常駐型の違和感がその間だけ際立つ
@@ -5027,6 +5122,9 @@ function makeInteractive(env) {
       var zs = zoneSenseAt(z, t);
       rc.zm = clamp(zs.motion * 1.6, 0, 1);
       rc.cvx = z * zoneStep() + zs.cx * zoneSpan();
+      // 瞬きの時計は台ごとに選ぶ: 台3 (とクライマックス中の全台) は凍結時計、
+      // それ以外は生きた時計。反応系 (bulbReact) も同じ時計で計算される。
+      var zTwTs = (z === DIS_PANEL.blink || inClimax) ? twTsFrozen : twTs;
       for (var r = 0; r < rows.length; r++) {
         var baseY = H * rows[r];
         var sag = H * 0.038;
@@ -5047,7 +5145,7 @@ function makeInteractive(env) {
           var bx = x0 + span * uu;
           var by = baseY + sag * Math.sin(Math.PI * uu) + H * 0.012;
           var gidx = (z * 3 + r) * 8 + b;
-          var core = bulbCore(gidx, bx + off, z, { twTs: twTs, ph: ph, plan: plan,
+          var core = bulbCore(gidx, bx + off, z, { twTs: zTwTs, ph: ph, plan: plan,
             inClimax: inClimax, cStart: cStart, elapsedS: elapsedS, slowX: slowX,
             act: act, bright: bright, rc: rc });
           var col = core.isWhite ? [255, 244, 224] : bulbColor(core.bi + Math.floor(rnd(seed + core.bi) * 3), ch, seasonRich);
@@ -5275,7 +5373,8 @@ function makeInteractive(env) {
       ' aurora=' + (plan.slowDir > 0 ? 'L>R' : 'R>L') + ' (2.5 panels, resident)\n' +
       'periods blink=' + (DIS_PERIODS.blink * DIS_TICK_S) + 's fall=' + (DIS_PERIODS.fall * DIS_TICK_S) +
       's late=' + (DIS_PERIODS.late * DIS_TICK_S) + 's detune=' + (DIS_PERIODS.detune * DIS_TICK_S) +
-      's minor=' + (DIS_PERIODS.minor * DIS_TICK_S) + 's loop=' + DIS_LOOP_S + 's phase=' + plan.phase + 's\n' +
+      's minor=' + (DIS_PERIODS.minor * DIS_TICK_S) + 's loop=' + DIS_LOOP_S + 's phase=' + plan.phase +
+      's assign fall:P1 late:P2 blink:P3 detune:P4 minor:P5 base:P6\n' +
       'next blink@' + disNext(plan, 'blink', elapsedNow) + 's fall@' + disNext(plan, 'fall', elapsedNow) +
       's late@' + disNext(plan, 'late', elapsedNow) + 's detune@' + disNext(plan, 'detune', elapsedNow) +
       's minor@' + disNext(plan, 'minor', elapsedNow) + 's\n' +
@@ -5300,6 +5399,9 @@ function makeInteractive(env) {
       blinkStartAt: blinkStartAt,
       climaxStartAt: climaxStartAt,
       fallExtraAt: fallExtraAt,
+      disPanel: DIS_PANEL,
+      baseBeatAt: baseBeatAt,
+      fallSteamX: fallSteamX,
       disPeriods: DIS_PERIODS,
       disCounts: DIS_COUNTS,
       disBeats: DIS_BEATS,
