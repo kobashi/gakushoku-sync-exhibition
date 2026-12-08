@@ -108,7 +108,7 @@ function makeEditionA(env) {
   window.addEventListener('resize', resize);
   resize();
 
-  /* 時刻同期は統合マスタ側で実施。env.nowMs() がこの版のローカル時刻を返す */
+  /* 時刻同期は統合マスタ側で実施。env.nowMs() がこの版の累積上映時間を返す */
   var nowMs = env.nowMs;
 
   /* ---------- 共通ヘルパ (すべて純粋関数) ---------- */
@@ -328,14 +328,28 @@ function makeEditionA(env) {
       consider(fwShellSpec(seed, k * 7000 + rnd(seed + 21) * 1800,
         vw * (0.08 + 0.84 * rnd(seed + 22)), false), 'regular');
     }
-    // フィナーレ: シーン境界 (80秒) に 0.38 秒間隔で 6 連発
+    // フィナーレ: シーン境界 (80秒) に 0.38 秒間隔で 6 連発。
+    // 区間の締め (240秒 = シーン3つ分) と重なる境界では、最後の玉が
+    // 区間終了までに開花・消散し切るよう、各玉の寿命 (打ち上げ〜消散)
+    // から逆算して 6 発すべての打ち上げを前倒しする。区間途中の境界
+    // (80秒・160秒) は従来どおり境界ちょうどから打ち上げる。
     var b0 = Math.floor(t / SCENE_MS), b, bm, i, seed2;
-    for (b = b0 - 1; b <= b0; b++) {
+    for (b = b0 - 1; b <= b0 + 1; b++) {
       bm = ((b % 100003) + 100003) % 100003;
+      var segEnd = b * SCENE_MS, specs = [], shift = 0;
       for (i = 0; i < 6; i++) {
         seed2 = bm * 104729 + i * 31337 + 888;
-        consider(fwShellSpec(seed2, b * SCENE_MS + i * 380,
-          vw * (0.12 + 0.76 * rnd(seed2 + 22)), true), 'finale');
+        specs.push(fwShellSpec(seed2, segEnd + i * 380,
+          vw * (0.12 + 0.76 * rnd(seed2 + 22)), true));
+      }
+      if (segEnd % (SCENE_MS * 3) === 0) {   // 版A区間の締めの境界
+        for (i = 0; i < 6; i++) {
+          shift = Math.max(shift, specs[i].launch + fwShellLife(specs[i]) - segEnd);
+        }
+      }
+      for (i = 0; i < 6; i++) {
+        if (shift > 0) specs[i].launch -= shift;
+        consider(specs[i], 'finale');
       }
     }
     return out;
@@ -1680,7 +1694,7 @@ function makeEditionA(env) {
     }
     // 時刻から「今 GL で描くものがあるか」を決める純粋関数
     function state(t, ev, offsetX, vw, rips, auroraI) {
-      var sm = (t + 240000) % SUPER_MS; // 統合版: 版A区間(240秒)内にオーロラ窓(32秒)が入るよう位相を合わせる
+      var sm = (t % (SCENE_MS * 3)) + AURORA_START; // 区間内の位置で位相を固定: 累積時刻でも毎区間の頭32秒にオーロラ窓が来る
       var aur = auroraI || 0;
       if (sm >= AURORA_START && sm < AURORA_END) {
         var edge = Math.min((sm - AURORA_START) / 3000, (AURORA_END - sm) / 3000, 1);
@@ -1979,7 +1993,7 @@ function makeEditionB(env) {
   window.addEventListener('resize', resize);
   resize();
 
-  /* 時刻同期は統合マスタ側で実施。env.nowMs() がこの版のローカル時刻を返す */
+  /* 時刻同期は統合マスタ側で実施。env.nowMs() がこの版の累積上映時間を返す */
   var nowMs = env.nowMs;
 
   /* ---------- 共通ヘルパ (すべて純粋関数) ---------- */
@@ -2183,14 +2197,28 @@ function makeEditionB(env) {
         sparks: burst ? Math.round(n * sp.size) : 0, sp: sp
       });
     }
-    // 通常連発 (前後のシーン分も拾う: 末尾の玉が次シーン頭に残るため)
+    // 通常連発 (前後のシーン分も拾う: 末尾の玉が次シーン頭に残るため)。
+    // 区間の締め (270秒 = シーン3つ分) と重なるシーンでは、最後の玉が
+    // 区間終了までに消え切るよう、各玉の寿命から逆算して 5 発すべての
+    // 打ち上げを前倒しする (発数は変えない)。区間途中のシーンは従来
+    // どおり末尾の玉が次シーン頭に残ってよい。
     var sc = Math.floor(t / SCENE_MS), si, i, seed;
     for (si = sc - 1; si <= sc; si++) {
       var base = si * SCENE_MS + (SCENE_MS - FW_TAIL_MS);
+      var sceneEnd = (si + 1) * SCENE_MS, specsB = [], shiftB = 0;
       for (i = 0; i < 5; i++) {
         seed = si * 7919 + i * 104729 + 555;
-        consider(fwShellSpec(seed, base + i * 2100 + rnd(seed + 21) * 600,
-          vw * (0.10 + 0.80 * rnd(seed + 22)), false), 'regular');
+        specsB.push(fwShellSpec(seed, base + i * 2100 + rnd(seed + 21) * 600,
+          vw * (0.10 + 0.80 * rnd(seed + 22)), false));
+      }
+      if (sceneEnd % (SCENE_MS * 3) === 0) {   // 版B区間の締めのシーン
+        for (i = 0; i < 5; i++) {
+          shiftB = Math.max(shiftB, specsB[i].launch + fwShellLife(specsB[i]) - sceneEnd);
+        }
+      }
+      for (i = 0; i < 5; i++) {
+        if (shiftB > 0) specsB[i].launch -= shiftB;
+        consider(specsB[i], 'regular');
       }
     }
     // 祝祭連発 (蓄積が最大に達する通過 / そり・汽車の中央通過)
@@ -3508,7 +3536,7 @@ function makeEditionB(env) {
     }
     // 時刻から「今 GL で描くものがあるか」を決める純粋関数
     function state(t, ev, offsetX, vw, rips, auroraI) {
-      var sm = t % SUPER_MS;
+      var sm = t % (SCENE_MS * 3);   // 区間内の位置で位相を固定: 累積時刻でも毎区間の 240〜270 秒に窓が来る
       var aur = auroraI || 0;
       if (sm >= AURORA_START && sm < AURORA_END) {
         var edge = Math.min((sm - AURORA_START) / 3000, (AURORA_END - sm) / 3000, 1);
@@ -5062,9 +5090,10 @@ function makeInteractive(env) {
  *  - 1サイクル 510 秒 = 版A 240 秒 (80秒×3シーン) + 版B 270 秒 (90秒×3シーン)
  *  - どちらを表示するかはサーバ時刻だけから一意に決まる (全台一致)。
  *  - 切替点の前 4 秒は、次版が上からクロスフェードで入る。
- *  - 各版へは「版ローカル時刻」を渡す: 版A は区間開始を 0 とする時刻、
- *    版B は自区間開始を 0 とする時刻。フェード中は次版がローカル時刻
- *    0〜4 秒を先行再生するので、切替の瞬間に絵が飛ばない。
+ *  - 各版へは「版の累積上映時間」を渡す: 経過した完全な自版区間の合計
+ *    + 現在の区間内の位置。フェード中は次版が次区間の 0〜4 秒を先行
+ *    再生するので、切替の瞬間に絵が飛ばない。累積時刻で駆動するため、
+ *    蓄積 (オーブ・レベル・プレゼント) は区間をまたいで継続する。
  *  - 時刻同期 (/time, NTP式) はここで一括して行い、両版で共有する。
  * ================================================================ */
 (function () {
@@ -5200,17 +5229,23 @@ function makeInteractive(env) {
     return { pos: pos, cur: 'B', inc: 'A', k: (pos - (CYCLE_MS - FADE_MS)) / FADE_MS };
   }
 
-  // 版ローカル時刻: 自分の区間では区間開始=0。フェード中は次版が 0..FADE_MS を先行する。
+  // 版の累積上映時間: 経過した完全な自版区間の合計 + 現在の区間内の位置。
+  // 区間をまたいでも単調に増え続けるので、通過回数・オーブ・プレゼント・
+  // 蓄積レベルなどの「版の通算」はこの時刻で駆動する (区間ごとのリセットで
+  // 蓄積が途切れない)。フェード中は次版が次区間の 0..FADE_MS を先行し、
+  // 区間開始の瞬間に同じ累積値へつながる。自版区間でない間は、直近の
+  // 自版区間の終端の累積値で止める (その間その版は非表示)。
   function localTime(ed, t) {
+    var n = Math.floor(t / CYCLE_MS);
     var pos = cyclePos(t);
     if (ed === 'A') {
-      if (pos < A_MS) return pos;
-      if (pos >= CYCLE_MS - FADE_MS) return pos - (CYCLE_MS - FADE_MS);
-      return 0;
+      if (pos < A_MS) return n * A_MS + pos;
+      if (pos >= CYCLE_MS - FADE_MS) return (n + 1) * A_MS + (pos - (CYCLE_MS - FADE_MS));
+      return (n + 1) * A_MS;
     }
-    if (pos >= A_MS) return pos - A_MS;
-    if (pos >= A_MS - FADE_MS) return pos - (A_MS - FADE_MS);
-    return 0;
+    if (pos >= A_MS) return n * B_MS + (pos - A_MS);
+    if (pos >= A_MS - FADE_MS) return n * B_MS + (pos - (A_MS - FADE_MS));
+    return n * B_MS;
   }
 
   function sceneOf(ed, local) {
