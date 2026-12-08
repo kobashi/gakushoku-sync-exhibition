@@ -142,12 +142,14 @@ function makeEditionA(env) {
   // 1: 星降る遠景の雪景色 / 2: クリスマスの街並み / 3: イルミネーションガーデン
   // オーロラはシーンでは出さない (8分周期の窓だけが担当する)。
   var SCENE_MS = 80000, FADE_MS = 4000;
+  // illum/garden はシーン2・3とも底上げし、festive (シーン3=1) が二層目の
+  // 吊り明かり・追いかけ光・きらめきを駆動してシーン3だけ一段賑やかにする。
   var SCENE_DEF = [
-    { skyTop: [3, 10, 28],  skyBot: [12, 44, 78],  star: 1.35, illum: 0.85, snow: 1.2,  moon: 1.0,  win: 0.9,  garden: 0.0,
+    { skyTop: [3, 10, 28],  skyBot: [12, 44, 78],  star: 1.35, illum: 0.85, snow: 1.2,  moon: 1.0,  win: 0.9,  garden: 0.0,  festive: 0.0,
       mtn: [10, 24, 46],  ground: [18, 32, 50], water: [8, 26, 48] },
-    { skyTop: [16, 14, 38], skyBot: [64, 44, 62],  star: 0.7,  illum: 1.0,  snow: 0.9,  moon: 0.55, win: 1.0,  garden: 0.25,
+    { skyTop: [16, 14, 38], skyBot: [64, 44, 62],  star: 0.7,  illum: 1.12, snow: 0.9,  moon: 0.55, win: 1.0,  garden: 0.45, festive: 0.35,
       mtn: [30, 26, 48],  ground: [30, 28, 44], water: [24, 24, 44] },
-    { skyTop: [6, 8, 34],   skyBot: [26, 30, 74],  star: 0.95, illum: 1.15, snow: 0.8,  moon: 0.8,  win: 0.9,  garden: 1.0,
+    { skyTop: [6, 8, 34],   skyBot: [26, 30, 74],  star: 0.95, illum: 1.35, snow: 0.8,  moon: 0.8,  win: 1.0,  garden: 1.0,  festive: 1.0,
       mtn: [14, 18, 44],  ground: [16, 24, 44], water: [10, 22, 50] }
   ];
   function sceneParams(t) {
@@ -158,7 +160,7 @@ function makeEditionA(env) {
     var F = FADE_MS / SCENE_MS;
     var k = frac > 1 - F ? smooth((frac - (1 - F)) / F) : 0;
     var a = SCENE_DEF[i0], b = SCENE_DEF[i1], o = {}, j, key;
-    var numKeys = ['star', 'illum', 'snow', 'moon', 'win', 'garden'];
+    var numKeys = ['star', 'illum', 'snow', 'moon', 'win', 'garden', 'festive'];
     for (j = 0; j < numKeys.length; j++) { key = numKeys[j]; o[key] = lerp(a[key], b[key], k); }
     var colKeys = ['skyTop', 'skyBot', 'mtn', 'ground', 'water'];
     for (j = 0; j < colKeys.length; j++) { key = colKeys[j]; o[key] = mixc(a[key], b[key], k); }
@@ -1135,12 +1137,22 @@ function makeEditionA(env) {
     }
   }
 
-  // イルミネーションガーデンの吊り明かり (シーン3で強く灯る)
+  // イルミネーションガーデンの吊り明かり (シーン2でも灯り、シーン3で主役になる)
+  // 一層目は 13 球に増やしてシーン2・3共通で密度を上げる。二層目・追いかけ光・
+  // きらめきは festive (シーン2=0.35 / シーン3=1) に比例し、シーン3だけ賑やか。
   function drawGardenLights(P, ts, vw, offsetX) {
     if (P.garden <= 0.03) return;
-    var zw = zoneSpan(), y0 = H * 0.60, sag = H * 0.055;
+    var zw = zoneSpan(), fes = P.festive || 0;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
+    gardenString(P, ts, offsetX, zw, H * 0.60, H * 0.055, 12, 1, 0);
+    if (fes > 0.02) gardenString(P, ts, offsetX, zw, H * 0.695, H * 0.040, 8, fes, 5);
+    ctx.restore();
+  }
+  function gardenString(P, ts, offsetX, zw, y0, sag, segs, layerK, seedOff) {
+    var fes = P.festive || 0;
+    var twSpeed = 2.2 + 2.0 * fes;      // 瞬きの速さ (festive で活発に)
+    var twDepth = 0.4 + 0.25 * fes;     // 瞬きの深さ (fes=0 で従来どおり 0.6+0.4sin)
     for (var zi = 0; zi < 4; zi++) {
       var x0 = zoneCenter(zi) - zw * 0.46 - offsetX, x1 = zoneCenter(zi) + zw * 0.46 - offsetX;
       if (x1 < -20 || x0 > W + 20) continue;
@@ -1149,19 +1161,39 @@ function makeEditionA(env) {
       ctx.moveTo(x0, y0);
       ctx.quadraticCurveTo((x0 + x1) / 2, y0 + sag * 2, x1, y0);
       ctx.stroke();
-      for (var k = 0; k <= 8; k++) {
-        var u = k / 8;
+      for (var k = 0; k <= segs; k++) {
+        var u = k / segs;
         var bx = (1 - u) * (1 - u) * x0 + 2 * (1 - u) * u * ((x0 + x1) / 2) + u * u * x1;
         var by = (1 - u) * (1 - u) * y0 + 2 * (1 - u) * u * (y0 + sag * 2) + u * u * y0;
-        var col = BULB_COLS[(zi * 3 + k) % 4];
-        var twk = 0.6 + 0.4 * Math.sin(ts * 2.2 + (zi * 8 + k) * 1.4);
-        ctx.fillStyle = rgba(col, 0.30 * P.garden * twk);
-        ctx.beginPath(); ctx.arc(bx, by + 4, 6, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = rgba(col, 0.95 * P.garden * twk * P.illum);
-        ctx.beginPath(); ctx.arc(bx, by + 4, 2.4, 0, Math.PI * 2); ctx.fill();
+        var col = BULB_COLS[(zi * 3 + k + seedOff) % 4];
+        var twk = (1 - twDepth) + twDepth * Math.sin(ts * twSpeed + (zi * 8 + k + seedOff) * 1.4);
+        // 追いかけ光: festive のときだけ、明るさの波が紐を走る
+        var chase = 0;
+        if (fes > 0.02) {
+          var ph = 0.5 + 0.5 * Math.sin(u * Math.PI * 4 - ts * (1.6 + 1.6 * fes) + zi * 1.3 + seedOff);
+          chase = fes * ph * ph * ph;
+        }
+        var g = P.garden * layerK;
+        ctx.fillStyle = rgba(col, 0.30 * g * twk * (1 + 0.5 * chase));
+        ctx.beginPath(); ctx.arc(bx, by + 4, 6 + 2.5 * chase, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = rgba(col, 0.95 * g * twk * P.illum * (1 + 0.6 * chase));
+        ctx.beginPath(); ctx.arc(bx, by + 4, 2.4 + 1.2 * chase, 0, Math.PI * 2); ctx.fill();
+        // きらめき: festive のとき一部の球に白金の十字が瞬く
+        if (fes > 0.02 && (k + seedOff) % 4 === 1) {
+          var sp = 0.5 + 0.5 * Math.sin(ts * 5.1 + (zi * 13 + k * 7 + seedOff) * 2.3);
+          var sa = 0.55 * fes * sp * sp;
+          if (sa > 0.03) {
+            var sr = 5 + 4 * sp;
+            ctx.strokeStyle = rgba([255, 244, 200], sa);
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(bx - sr, by + 4); ctx.lineTo(bx + sr, by + 4);
+            ctx.moveTo(bx, by + 4 - sr); ctx.lineTo(bx, by + 4 + sr);
+            ctx.stroke();
+          }
+        }
       }
     }
-    ctx.restore();
   }
 
   /* ---------- 6つのランドマーク (すべて時刻の関数) ---------- */
@@ -4861,6 +4893,122 @@ function makeInteractive(env) {
     ctx.globalCompositeOperation = 'source-over';
   }
 
+  /* ---------- 電球マトリクスの反応 (波・オーロラ帯・カメラ・ざわめき・拍手) ----------
+   * すべて絶対時刻と /sense の共有数値 (動き・重心・拍手) だけから決定的に
+   * 計算するので、同じ電球は全台で同じ明るさになる。
+   * - 波/帯の通過: 拍手で立つ波 (地面のリングと同じ速さで広がる) と
+   *   オーロラ帯の近さに応じて電球がフレアし、明るさと見た目に小さな
+   *   揺らめきが乗る。帯から離れた電球は静かなまま。
+   * - カメラ: 動きのある台では瞬きの深さと速い明滅の重なりが増し、
+   *   動きの重心に近い電球ほど強い。
+   * - ざわめき: 全体の瞬きの深さが bustle で深くなる (個別電球に効く)。
+   * - 拍手: 起点の台から瞬きのパルスがマトリクス全体へ伝播する。
+   * 揺らめき・明滅の位相はすべて twTs (世界の瞬きで凍る時計) 基準なので、
+   * 凍結の間は反応系の瞬きも止まり、ベースラインに対して凍結が際立つ。 */
+  function zoneSenseAt(z, t) {
+    if (sensor.demo) { var d0 = demoSignal(z, t); return { motion: d0.motion, cx: d0.cx }; }
+    if (isPanel && z === panel) return { motion: sensor.motion, cx: sensor.cx };
+    var rp = senseRemote[String(z + 1)];
+    if (rp && rp.age < 3000) return { motion: rp.motion, cx: rp.cx };
+    if (!senseEver && !isPanel) { var d1 = demoSignal(z, t); return { motion: d1.motion, cx: d1.cx }; }
+    return { motion: 0, cx: 0.5 };
+  }
+  function zoneClapAt(z) {
+    if (isPanel && z === panel) return sensor.clapSeq > 0 ? sensor.clapAt : 0;
+    var rp = senseRemote[String(z + 1)];
+    if (rp && rp.clapSeq > 0 && rp.age < 3000) return rp.clapAt;
+    return 0;
+  }
+  // いま生きている拍手イベント [{zx, age(秒), str}] (4.5 秒で消える)
+  function activeClapsAt(t) {
+    var out = [];
+    for (var z = 0; z < PANELS; z++) {
+      var at = zoneClapAt(z);
+      if (!at) continue;
+      var age = (t - at) / 1000;
+      if (age < 0 || age > 4.5) continue;
+      out.push({ zx: zoneCenter(z), age: age, str: (isPanel && z === panel) ? 1.0 : 0.9 });
+    }
+    return out;
+  }
+  // 電球1個の反応項 (純粋関数)。rc: {slowX, claps, vw, sig2, bustleV, zm, cvx}
+  function bulbReact(bvx, bi, twTs, rc) {
+    // オーロラ帯への近さ (0..1) と、それに乗る揺らめき (符号つき)
+    var proxBand = clamp(1 - Math.abs(bvx - rc.slowX) / (zoneStep() * AURORA_HW_PANELS), 0, 1);
+    var shim = proxBand * Math.sin(twTs * (2.4 + rnd(bi + 51) * 1.7) + bi * 3.7);
+    // カメラ: 動きの強さ × 重心への近さ
+    var proxC = clamp(1 - Math.abs(bvx - rc.cvx) / (zoneSpan() * 0.6), 0, 1);
+    var L = rc.zm * (0.35 + 0.65 * proxC);
+    // 瞬きの深さ: ざわめき (全体) と動き (個別) で深くなる
+    var depth = 1 + 0.55 * rc.bustleV + 0.85 * L;
+    // 速い明滅の重なり (深さだけ動きに連動し、位相は twTs で凍る)
+    var agit = L * 0.16 * (0.5 + 0.5 * Math.sin(twTs * 5.3 + bi * 4.1));
+    // 拍手の波: 地面リングと同じ速さ (vw*0.085/秒) で広がるフレアと、
+    // より速く (vw*0.30/秒) マトリクスを渡る瞬きパルス
+    var wf = 0, pu = 0, i, c, dd;
+    for (i = 0; i < rc.claps.length; i++) {
+      c = rc.claps[i];
+      var ringD = c.age * rc.vw * 0.085;
+      wf += c.str * clamp(1 - Math.abs(Math.abs(bvx - c.zx) - ringD) / (rc.vw * 0.030), 0, 1);
+      var frontD = c.age * rc.vw * 0.30;
+      dd = Math.abs(bvx - c.zx) - frontD;
+      pu += c.str * Math.exp(-(dd * dd) / rc.sig2) * (1 - c.age / 4.5);
+    }
+    if (wf > 1.2) wf = 1.2;
+    if (pu > 1.3) pu = 1.3;
+    var wfShim = wf * (0.72 + 0.28 * Math.sin(twTs * 11 + bi * 1.93));
+    return { depth: depth, agit: agit, shim: shim, wf: wf, wfShim: wfShim, pu: pu, L: L, proxBand: proxBand };
+  }
+  // 電球1個の明るさと見た目の係数 (drawBulbs と検証フックで共用する純粋関数)
+  function bulbCore(gidx, bvx, z, P) {
+    var r = Math.floor((gidx % 24) / 8), b = gidx % 8;
+    var bi = z * 31 + r * 11 + b;
+    var isOdd = gidx === P.plan.oddBulb;
+    var isWhite = P.plan.whiteCount > 0 && whiteRank[gidx] < P.plan.whiteCount;
+    var twk = 0.5 + 0.5 * Math.sin(P.twTs * (0.8 + rnd(bi) * 1.6) * P.ph.def.twinkle * (isOdd ? (P.inClimax ? 0.76 : 0.83) : 1) + bi * 2.4 + (isOdd ? 1.1 : 0));
+    var locked = false;
+    if (isWhite && P.inClimax && P.elapsedS - P.cStart < 2.2) {
+      // クライマックス: カウントダウンの白電球がその瞬間だけ一斉に瞬く (従来どおり固定)
+      twk = 0.5 + 0.5 * Math.sin(Math.PI * (P.elapsedS - P.cStart) / 2.2);
+      locked = true;
+    }
+    var slowLift = (P.inClimax ? 0.13 : 0.08) * Math.max(0, 1 - Math.abs(bvx - P.slowX) / (zoneStep() * AURORA_HW_PANELS));
+    var rt = bulbReact(bvx, bi, P.twTs, P.rc);
+    var twkE = locked ? twk : clamp(0.5 + (twk - 0.5) * rt.depth, -0.2, 1.25);
+    var on = (0.30 + 0.55 * twkE + P.act * 0.75 + P.rc.bustleV * 0.15 + slowLift +
+              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu) * P.bright;
+    var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7));
+    var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu);
+    return { on: on, twk: twk, twkE: twkE, radMul: radMul, glowMul: glowMul,
+             isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift };
+  }
+  // 検証用: 時刻 t における電球 gidx の状態を、描画と同じ計算で返す
+  function bulbProbe(gidx, t) {
+    var info = env.slotInfo(t);
+    if (!info) return null;
+    ensureWhiteRank();
+    var plan = dissonancePlan(info);
+    var ch = slotChar(info), ph = phaseAt(info);
+    var elapsedS = info.elapsed / 1000;
+    var blinkStart = blinkStartAt(plan, elapsedS);
+    var twTs = (blinkStart >= 0 ? info.start + blinkStart * 1000 : t) / 1000;
+    var slotDurS = (info.end - info.start) / 1000;
+    var aurora = auroraBandAt(plan, elapsedS, slotDurS);
+    var z = Math.floor(gidx / 24);
+    var bvx = z * zoneStep() + zoneSpan() * ((gidx % 8) + 0.5) / 8;
+    var zs = zoneSenseAt(z, t);
+    var rc = { slowX: aurora.cx, claps: activeClapsAt(t), vw: viewWidth(), bustleV: bustle,
+               zm: clamp(zs.motion * 1.6, 0, 1), cvx: z * zoneStep() + zs.cx * zoneSpan() };
+    rc.sig2 = 2 * Math.pow(rc.vw * 0.028, 2);
+    var cStart = climaxStartAt(plan, elapsedS);
+    var bright = ch.bright * ph.def.bright * (0.82 + 0.45 * bustle);
+    var core = bulbCore(gidx, bvx, z, { twTs: twTs, ph: ph, plan: plan, inClimax: cStart >= 0,
+      cStart: cStart, elapsedS: elapsedS, slowX: aurora.cx, act: E[z], bright: bright, rc: rc });
+    return { on: core.on, twk: core.twk, twkE: core.twkE, depth: core.rt.depth, agit: core.rt.agit,
+             shim: core.rt.shim, wf: core.rt.wf, pu: core.rt.pu, L: core.rt.L,
+             proxBand: core.rt.proxBand, blink: blinkStart >= 0, act: E[z], bustle: bustle };
+  }
+
   /* 電球のガーランド (ゾーンごとに 3 段) */
   function drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS) {
     var rows = [0.30, 0.43, 0.56];
@@ -4868,11 +5016,17 @@ function makeInteractive(env) {
     // クライマックス窓: 常駐型の違和感がその間だけ際立つ
     var cStart = climaxStartAt(plan, elapsedS);
     var inClimax = cStart >= 0;
+    // 反応文脈 (フレーム共有): 拍手イベント・帯・ざわめき
+    var rc = { slowX: slowX, claps: activeClapsAt(t), vw: vw,
+               sig2: 2 * Math.pow(vw * 0.028, 2), bustleV: bustle, zm: 0, cvx: 0 };
     ctx.globalCompositeOperation = 'lighter';
     for (var z = 0; z < PANELS; z++) {
       var x0 = z * zoneStep() - off, span = zoneSpan();
       if (x0 + span < -20 || x0 > W + 20) continue;
       var act = E[z];
+      var zs = zoneSenseAt(z, t);
+      rc.zm = clamp(zs.motion * 1.6, 0, 1);
+      rc.cvx = z * zoneStep() + zs.cx * zoneSpan();
       for (var r = 0; r < rows.length; r++) {
         var baseY = H * rows[r];
         var sag = H * 0.038;
@@ -4892,29 +5046,21 @@ function makeInteractive(env) {
           var uu = (b + 0.5) / nb;
           var bx = x0 + span * uu;
           var by = baseY + sag * Math.sin(Math.PI * uu) + H * 0.012;
-          var bi = z * 31 + r * 11 + b;
           var gidx = (z * 3 + r) * 8 + b;
-          // 仕掛け: 1 つだけリズムと色温度が違う電球 / 白く灯るカウントダウン電球
-          var isOdd = gidx === plan.oddBulb;
-          var isWhite = plan.whiteCount > 0 && whiteRank[gidx] < plan.whiteCount;
-          var twk = 0.5 + 0.5 * Math.sin(twTs * (0.8 + rnd(bi) * 1.6) * ph.def.twinkle * (isOdd ? (inClimax ? 0.76 : 0.83) : 1) + bi * 2.4 + (isOdd ? 1.1 : 0));
-          if (isWhite && inClimax && elapsedS - cStart < 2.2) {
-            // クライマックス: カウントダウンの白電球がその瞬間だけ一斉に瞬く
-            twk = 0.5 + 0.5 * Math.sin(Math.PI * (elapsedS - cStart) / 2.2);
-          }
-          var slowLift = (inClimax ? 0.13 : 0.08) * Math.max(0, 1 - Math.abs(bx + off - slowX) / (zoneStep() * AURORA_HW_PANELS));
-          var on = (0.30 + 0.55 * twk + act * 0.75 + bustle * 0.15 + slowLift) * bright;
-          var col = isWhite ? [255, 244, 224] : bulbColor(bi + Math.floor(rnd(seed + bi) * 3), ch, seasonRich);
-          if (isOdd && !isWhite) col = mixc(col, [198, 218, 255], inClimax ? 0.52 : 0.38);
-          var gr = H * 0.030 * (0.8 + act * 0.7);
-          ctx.globalAlpha = clamp(on * 0.30, 0, 0.5);
+          var core = bulbCore(gidx, bx + off, z, { twTs: twTs, ph: ph, plan: plan,
+            inClimax: inClimax, cStart: cStart, elapsedS: elapsedS, slowX: slowX,
+            act: act, bright: bright, rc: rc });
+          var col = core.isWhite ? [255, 244, 224] : bulbColor(core.bi + Math.floor(rnd(seed + core.bi) * 3), ch, seasonRich);
+          if (core.isOdd && !core.isWhite) col = mixc(col, [198, 218, 255], inClimax ? 0.52 : 0.38);
+          var gr = H * 0.030 * core.glowMul;
+          ctx.globalAlpha = clamp(core.on * 0.30, 0, 0.5);
           ctx.drawImage(glowSprite, bx - gr, by - gr, gr * 2, gr * 2);
           ctx.globalAlpha = 1;
-          ctx.fillStyle = rgba(col, clamp(0.35 + on * 0.6, 0, 1));
+          ctx.fillStyle = rgba(col, clamp(0.35 + core.on * 0.6, 0, 1));
           ctx.beginPath();
-          ctx.arc(bx, by, H * 0.0062 * (0.9 + twk * 0.25), 0, Math.PI * 2);
+          ctx.arc(bx, by, H * 0.0062 * core.radMul, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = 'rgba(255,255,255,' + clamp(on * 0.55, 0, 0.8).toFixed(3) + ')';
+          ctx.fillStyle = 'rgba(255,255,255,' + clamp(core.on * 0.55, 0, 0.8).toFixed(3) + ')';
           ctx.beginPath();
           ctx.arc(bx, by, H * 0.0022, 0, Math.PI * 2);
           ctx.fill();
@@ -5160,6 +5306,9 @@ function makeInteractive(env) {
       disLoop: DIS_LOOP_S,
       auroraBandAt: auroraBandAt,
       clapAnalyze: clapAnalyze,
+      bulbProbe: bulbProbe,
+      zoneSenseAt: zoneSenseAt,
+      activeClapsAt: activeClapsAt,
       padEnvAt: padEnvAt,
       padFilterAt: padFilterAt,
       padMax: PAD_MAX,
