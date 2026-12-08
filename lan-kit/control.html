@@ -70,7 +70,7 @@
     <div class="grid2">
       <button class="auto" data-cmd="exhibit.auto" style="grid-column: 1 / -1">自動に戻す<small>通常スケジュール（A/B交互再生）に復帰</small></button>
     </div>
-    <div class="note" style="margin-top:10px">強制したシーンから再生が始まり、その後は通常の長さ（版A 80秒／版B 90秒）でシーンが進みます。版は「自動に戻す」まで切り替わりません。</div>
+    <div class="note" style="margin-top:10px">強制したシーンから再生が始まり、その後は通常の長さ（版A 80秒／版B 90秒）でシーンが進みます。強制はその版が1回転（版A 240秒／版B 270秒）すると自動的に通常スケジュールに戻ります。途中で別のシーンを押すと、そこから1回転を数え直します。</div>
   </section>
 
   <section>
@@ -80,6 +80,7 @@
       <button class="off" data-cmd="inter.off">強制終了<small>この枠の間は再開しない</small></button>
       <button class="auto" data-cmd="inter.auto">自動に戻す<small>1日9枠の予定どおり</small></button>
     </div>
+    <div class="note" style="margin-top:10px">強制開始は約10分で自動的に通常運用に戻ります。強制終了はその枠の間だけ効き、次の枠からは通常どおりです。</div>
   </section>
 
   <section>
@@ -103,10 +104,31 @@ var SCENE_NAMES = {
 };
 var state = null;
 
+// 強制の自動復帰までの長さ (index.html 側の判定と同じ値にすること)
+// 展示: 強制した版の 1 回転 (3 シーン分)。インタラクティブ強制開始: 公称枠 + フェード。
+var ROT_MS = { A: 240000, B: 270000 };
+var INTER_FORCE_MS = 602000;
+
 function fmtTime(ms) {
   var d = new Date(ms);
   function p2(n) { return (n < 10 ? '0' : '') + n; }
   return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+}
+
+function fmtDur(ms) {
+  var s = Math.max(0, Math.round(ms / 1000));
+  var m = Math.floor(s / 60);
+  return (m > 0 ? m + '分' : '') + (s % 60) + '秒';
+}
+
+// 自動復帰までの残り表示。state.now (サーバ時刻) 基準で計算する。
+function remainText(anchor, lenMs) {
+  var expiry = anchor + lenMs;
+  var remain = expiry - state.now;
+  if (remain > 0) {
+    return ' <span class="dim">／ あと約' + fmtDur(remain) + 'で自動復帰（' + fmtTime(expiry) + '頃）</span>';
+  }
+  return ' <span class="dim">／ 自動復帰済み（各台は通常スケジュールを表示中）</span>';
 }
 
 function render() {
@@ -117,12 +139,14 @@ function render() {
   if (ex.mode === 'force') {
     lines.push('展示： <b>版' + ex.edition + ' シーン' + (ex.scene + 1) +
       '（' + SCENE_NAMES[ex.edition][ex.scene] + '）を強制中</b>' +
-      ' <span class="dim">' + fmtTime(ex.anchor) + ' から</span>');
+      ' <span class="dim">' + fmtTime(ex.anchor) + ' から</span>' +
+      remainText(ex.anchor, ROT_MS[ex.edition]));
   } else {
     lines.push('展示： <b>自動</b> <span class="dim">通常スケジュールで交互再生中</span>');
   }
   if (io.mode === 'on') {
-    lines.push('インタラクティブ： <b>強制開始中</b> <span class="dim">' + fmtTime(io.anchor) + ' から</span>');
+    lines.push('インタラクティブ： <b>強制開始中</b> <span class="dim">' + fmtTime(io.anchor) + ' から</span>' +
+      remainText(io.anchor, INTER_FORCE_MS));
   } else if (io.mode === 'off') {
     lines.push('インタラクティブ： <b>強制終了</b> <span class="dim">' + fmtTime(io.anchor) + ' に指示。この枠の間は再開しません</span>');
   } else {

@@ -5106,7 +5106,10 @@ function makeInteractive(env) {
  *    サーバ時刻 (anchor) を起点に純粋関数として再構成するので、
  *    取得した瞬間から全台一致する。/state が 3 秒を超えて取得
  *    できない場合は上書きを無効とし、通常スケジュールで自律動作
- *    を続ける。
+ *    を続ける。強制切替は anchor からその版の 1 回転 (A 240 秒 /
+ *    B 270 秒) で自動的に失効し、インタラクティブの強制開始も
+ *    約 10 分で自動復帰する (いずれも anchor からの決定的な計算
+ *    なので、ポーリングのタイミングによらず全台同時に復帰する)。
  * ================================================================ */
 (function () {
   'use strict';
@@ -5198,6 +5201,7 @@ function makeInteractive(env) {
   var SLOT_STARTS = [[11, 35], [12, 5], [13, 5], [14, 5], [15, 5], [16, 5], [17, 5], [18, 5], [19, 5]];   // [時, 分] 変更はここ (公称時刻, 1 日 9 枠)
   var SLOT_LEN_MS = 600000;                        // 10 分 (公称)
   var IFADE_MS = 2000;                             // 展示との切替フェード
+  var INTER_FORCE_MS = SLOT_LEN_MS + IFADE_MS;     // インタラクティブ強制開始の長さ (公称枠 + フェード)。過ぎると自動復帰
 
   /* 枠の開始・終了は展示コンテンツのシーン境界に吸着させる。
    * シーン境界 = サイクル位置 0 / 80 / 160 / 240 / 330 / 420 秒
@@ -5306,15 +5310,38 @@ function makeInteractive(env) {
    * 切替の瞬間は約4秒のクロスフェードにする。フェードの土台は、
    *   直前も強制だった場合はその強制表示 (サーバが prev で返す)、
    *   そうでなければ通常スケジュール。自動に戻す場合も同様に、
-   *   直前の強制表示から通常スケジュールへフェードで戻る。 */
+   *   直前の強制表示から通常スケジュールへフェードで戻る。
+   *   強制はその版の 1 回転で自動失効し、その場合も失効時刻を
+   *   anchor とする同じ形でフェードで戻る (exhibitEff 参照)。 */
   function sceneLenOf(ed) { return ed === 'A' ? 80000 : 90000; }
+  function rotationOf(ed) { return 3 * sceneLenOf(ed); }   // 1 回転 = 3 シーン分 (A 240秒 / B 270秒)
   function forcedLocal(ed, f, t) {
     return f.scene * sceneLenOf(ed) + Math.max(0, t - f.anchor);
   }
 
+  /* 強制切替の自動復帰: 強制は anchor からその版の 1 回転で失効する。
+   * 失効の瞬間は anchor (サーバ時刻) から決定的に決まるため、ポーリング
+   * のタイミングによらず全台同時に通常スケジュールへ戻る。失効後は
+   * 「直前の強制表示を土台にした自動状態」とみなし、従来の「自動に
+   * 戻す」と同じクロスフェード (anchor=失効時刻、prev=強制表示) で
+   * 復帰させる。押し直し (force → force) ではサーバが新しい anchor を
+   * 返すので、1 回転はそこから数え直しになる。 */
+  function exhibitEff(t) {
+    var ex = exhibitCtl();
+    if (ex && ex.mode === 'force' && ex.edition) {
+      var expiry = ex.anchor + rotationOf(ex.edition);
+      if (t >= expiry) {
+        return { mode: 'auto', edition: null, scene: null, anchor: expiry,
+                 prev: { edition: ex.edition, scene: ex.scene, anchor: ex.anchor },
+                 seq: ex.seq, expired: true };
+      }
+    }
+    return ex;
+  }
+
   // 版 ed が絶対時刻 t に描くべき累積時刻 (上書き対応版 localTime)
   function localTimeCtl(ed, t) {
-    var ex = exhibitCtl();
+    var ex = exhibitEff(t);
     if (ex) {
       if (ex.mode === 'force' && ex.edition) {
         if (ed === ex.edition) return forcedLocal(ed, ex, t);
@@ -5331,7 +5358,7 @@ function makeInteractive(env) {
 
   // t の時点で表示する版 (上書き対応版 editionInfo)。返り値の形は同じ。
   function dispInfo(t) {
-    var ex = exhibitCtl();
+    var ex = exhibitEff(t);
     if (ex && ex.mode === 'force' && ex.edition) {
       var E = ex.edition;
       if (t < ex.anchor + FADE_MS) {
@@ -5356,14 +5383,15 @@ function makeInteractive(env) {
 
   /* ---------- インタラクティブ枠 (上書き対応) ----------
    * 強制開始 (inter.on): anchor を枠の開始として枠外でも開始し、
-   *   「自動に戻す」か強制終了が来るまで続ける。
+   *   公称枠相当の約 10 分 (INTER_FORCE_MS) が過ぎると自動復帰する
+   *   (失効も anchor からの決定的な計算なので全台同時)。
    * 強制終了 (inter.off): anchor を含むスケジュール枠だけを抑止
    *   する。その枠が終われば次の枠からは通常どおり。 */
   function slotInfoEff(t) {
     var io = interCtl();
     if (io) {
-      if (io.mode === 'on' && t >= io.anchor) {
-        return { active: true, index: -1, start: io.anchor, end: Infinity,
+      if (io.mode === 'on' && t >= io.anchor && t < io.anchor + INTER_FORCE_MS) {
+        return { active: true, index: -1, start: io.anchor, end: io.anchor + INTER_FORCE_MS,
                  nominal: io.anchor, elapsed: t - io.anchor, forced: true };
       }
       if (io.mode === 'off') {
@@ -5440,7 +5468,7 @@ function makeInteractive(env) {
     layerI.style.opacity = String(smoothK(iK));
     if (debug) {
       var loc = localTimeCtl(info.cur, t);
-      var exD = exhibitCtl(), ioD = interCtl();
+      var exD = exhibitEff(t), ioD = interCtl();
       dbgMaster.textContent =
         'edition=' + (info.inc ? info.cur + '>' + info.inc : info.cur) +
         ' scene=' + (sceneOf(info.cur, loc) + 1) + '\n' +
@@ -5485,6 +5513,7 @@ function makeInteractive(env) {
       CYCLE_MS: CYCLE_MS,
       dispInfo: dispInfo,
       localTimeCtl: localTimeCtl,
+      exhibitEff: exhibitEff,
       slotInfoEff: slotInfoEff,
       ctlMessages: ctlMessages,
       ctl: function () { return ctl; },
