@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>学食飾り棚・同期展示 — リモコンパネル</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; background: #0b1626; color: #eef3fa;
+    font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 16px 14px 40px; }
+  h1 { font-size: 19px; margin: 6px 0 2px; }
+  .sub { color: #9db4cc; font-size: 12.5px; margin-bottom: 14px; }
+  section { background: #122238; border: 1px solid #22385a; border-radius: 12px;
+    padding: 14px; margin-bottom: 14px; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: #bcd3ee; }
+  .status { font-size: 14.5px; line-height: 1.75; }
+  .status b { color: #ffd94d; font-weight: 600; }
+  .status .dim { color: #9db4cc; font-size: 12.5px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  button { appearance: none; border: 1px solid #33507c; background: #1b3f6e; color: #fff;
+    border-radius: 10px; padding: 12px 6px; font-size: 14px; line-height: 1.35; cursor: pointer; }
+  button small { display: block; font-size: 11px; color: #bcd3ee; margin-top: 2px; }
+  button:active { background: #2a5aa0; }
+  button.auto { background: #24405f; }
+  button.on { background: #6e4a1b; border-color: #a97c2f; }
+  button.off { background: #5f2424; border-color: #8c3535; }
+  button:disabled { opacity: .45; }
+  .rowlabel { font-size: 12.5px; color: #9db4cc; margin: 10px 0 6px; }
+  .rowlabel:first-of-type { margin-top: 0; }
+  form.msg { display: flex; gap: 8px; }
+  form.msg input { flex: 1; min-width: 0; border: 1px solid #33507c; border-radius: 10px;
+    background: #0b1626; color: #fff; padding: 11px 10px; font-size: 15px; }
+  form.msg button { padding: 11px 16px; }
+  ul.msgs { list-style: none; margin: 12px 0 0; padding: 0; }
+  ul.msgs li { display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+    background: #0b1626; border: 1px solid #22385a; border-radius: 8px; margin-bottom: 6px; }
+  ul.msgs li span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; }
+  ul.msgs li button { padding: 6px 12px; font-size: 12.5px; background: #5f2424; border-color: #8c3535; }
+  .empty { color: #9db4cc; font-size: 13px; margin-top: 10px; }
+  .note { color: #9db4cc; font-size: 12.5px; line-height: 1.7; }
+  .err { color: #ff9d9d; font-size: 13px; min-height: 1.2em; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>学食飾り棚・同期展示 リモコン</h1>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。</div>
+
+  <section>
+    <h2>現在の状態</h2>
+    <div class="status" id="status">読み込み中…</div>
+  </section>
+
+  <section>
+    <h2>展示の強制切替</h2>
+    <div class="rowlabel">版A（正版）</div>
+    <div class="grid">
+      <button data-cmd="exhibit.force" data-edition="A" data-scene="0">シーン1<small>星降る雪景色</small></button>
+      <button data-cmd="exhibit.force" data-edition="A" data-scene="1">シーン2<small>クリスマスの街並み</small></button>
+      <button data-cmd="exhibit.force" data-edition="A" data-scene="2">シーン3<small>イルミネーションガーデン</small></button>
+    </div>
+    <div class="rowlabel">版B（旧版）</div>
+    <div class="grid">
+      <button data-cmd="exhibit.force" data-edition="B" data-scene="0">シーン1<small>深夜・全開</small></button>
+      <button data-cmd="exhibit.force" data-edition="B" data-scene="1">シーン2<small>オーロラの雪夜</small></button>
+      <button data-cmd="exhibit.force" data-edition="B" data-scene="2">シーン3<small>夕景</small></button>
+    </div>
+    <div class="rowlabel">スケジュール運用</div>
+    <div class="grid2">
+      <button class="auto" data-cmd="exhibit.auto" style="grid-column: 1 / -1">自動に戻す<small>通常スケジュール（A/B交互再生）に復帰</small></button>
+    </div>
+    <div class="note" style="margin-top:10px">強制したシーンから再生が始まり、その後は通常の長さ（版A 80秒／版B 90秒）でシーンが進みます。版は「自動に戻す」まで切り替わりません。</div>
+  </section>
+
+  <section>
+    <h2>インタラクティブ（歩くイルミネーション）</h2>
+    <div class="grid2">
+      <button class="on" data-cmd="inter.on">強制開始<small>枠の外でもすぐ開始</small></button>
+      <button class="off" data-cmd="inter.off">強制終了<small>この枠の間は再開しない</small></button>
+      <button class="auto" data-cmd="inter.auto">自動に戻す<small>1日9枠の予定どおり</small></button>
+    </div>
+  </section>
+
+  <section>
+    <h2>表示メッセージの登録</h2>
+    <form class="msg" id="msgForm">
+      <input id="msgText" type="text" maxlength="60" placeholder="例：Merry Christmas" autocomplete="off">
+      <button type="submit">追加</button>
+    </form>
+    <ul class="msgs" id="msgList"></ul>
+    <div class="empty" id="msgEmpty">登録が無い間は、組み込みメッセージ（Merry Christmas／学食の飾り棚／こばしゼミ）が表示されます。</div>
+    <div class="note" style="margin-top:8px">登録したメッセージは 20 秒ごとに順に表示されます（最大30件・1件60文字まで）。サーバを再起動しても残ります。</div>
+    <div class="err" id="err"></div>
+  </section>
+</div>
+
+<script>
+'use strict';
+var SCENE_NAMES = {
+  A: ['星降る雪景色', 'クリスマスの街並み', 'イルミネーションガーデン'],
+  B: ['深夜・全開', 'オーロラの雪夜', '夕景']
+};
+var state = null;
+
+function fmtTime(ms) {
+  var d = new Date(ms);
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
+  return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+}
+
+function render() {
+  var el = document.getElementById('status');
+  if (!state) { el.textContent = 'サーバに接続できません'; return; }
+  var ex = state.exhibit, io = state.inter;
+  var lines = [];
+  if (ex.mode === 'force') {
+    lines.push('展示： <b>版' + ex.edition + ' シーン' + (ex.scene + 1) +
+      '（' + SCENE_NAMES[ex.edition][ex.scene] + '）を強制中</b>' +
+      ' <span class="dim">' + fmtTime(ex.anchor) + ' から</span>');
+  } else {
+    lines.push('展示： <b>自動</b> <span class="dim">通常スケジュールで交互再生中</span>');
+  }
+  if (io.mode === 'on') {
+    lines.push('インタラクティブ： <b>強制開始中</b> <span class="dim">' + fmtTime(io.anchor) + ' から</span>');
+  } else if (io.mode === 'off') {
+    lines.push('インタラクティブ： <b>強制終了</b> <span class="dim">' + fmtTime(io.anchor) + ' に指示。この枠の間は再開しません</span>');
+  } else {
+    lines.push('インタラクティブ： <b>自動</b> <span class="dim">1日9枠の予定どおり</span>');
+  }
+  lines.push('<span class="dim">サーバ時刻 ' + fmtTime(state.now) +
+    ' ／ 登録メッセージ ' + state.messages.length + ' 件</span>');
+  el.innerHTML = lines.join('<br>');
+
+  var list = document.getElementById('msgList');
+  list.innerHTML = '';
+  state.messages.forEach(function (m) {
+    var li = document.createElement('li');
+    var span = document.createElement('span');
+    span.textContent = m.text;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '削除';
+    btn.addEventListener('click', function () { send({ cmd: 'msg.del', id: m.id }); });
+    li.appendChild(span);
+    li.appendChild(btn);
+    list.appendChild(li);
+  });
+  document.getElementById('msgEmpty').style.display = state.messages.length ? 'none' : 'block';
+}
+
+function refresh() {
+  fetch('/state', { cache: 'no-store' }).then(function (r) { return r.json(); })
+    .then(function (d) { state = d; render(); })
+    .catch(function () { /* 次のポーリングで再試行 */ });
+}
+
+function send(payload) {
+  var err = document.getElementById('err');
+  err.textContent = '';
+  fetch('/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function (r) {
+    return r.json().then(function (d) {
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      return d;
+    });
+  }).then(function (d) {
+    state = d; render();
+  }).catch(function (e) {
+    err.textContent = '送信できませんでした: ' + e.message;
+  });
+}
+
+document.querySelectorAll('button[data-cmd]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var payload = { cmd: btn.getAttribute('data-cmd') };
+    if (payload.cmd === 'exhibit.force') {
+      payload.edition = btn.getAttribute('data-edition');
+      payload.scene = parseInt(btn.getAttribute('data-scene'), 10);
+    }
+    send(payload);
+  });
+});
+
+document.getElementById('msgForm').addEventListener('submit', function (ev) {
+  ev.preventDefault();
+  var input = document.getElementById('msgText');
+  var text = input.value.replace(/^\s+|\s+$/g, '');
+  if (!text) return;
+  send({ cmd: 'msg.add', text: text });
+  input.value = '';
+});
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

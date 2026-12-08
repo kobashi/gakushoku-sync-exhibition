@@ -82,6 +82,9 @@
  *  - bezel は片側の縁 (px)。画面間の見えない幅は 2 倍で計算。実機を見て 0〜160 で調整
  *  - ?debug=1 で時刻・frame・offset・シーン・反応強さ・オーブ数を表示
  *  - ?msgs=A,B,C でメッセージを差し替え (URLエンコードすること)
+ *  - リモコン: http://192.168.211.4:8000/control をブラウザで開くと、
+ *    展示の版・シーンの強制切替、インタラクティブの強制開始/終了、
+ *    表示メッセージの登録ができる (サーバ登録があれば ?msgs= より優先)
  */
 function makeEditionA(env) {
   'use strict';
@@ -1769,7 +1772,8 @@ function makeEditionA(env) {
     if (!env.isVisible()) { requestAnimationFrame(draw); return; }
     var t = nowMs();
     var ts = t / 1000;
-    var msgIndex = Math.floor(t / MSG_MS) % MESSAGES.length;
+    var msgs = (env.messages ? env.messages() : null) || MESSAGES;
+    var msgIndex = Math.floor(t / MSG_MS) % msgs.length;
     var frame = Math.floor(t / FRAME_MS);
     var P = sceneParams(t);
 
@@ -1871,7 +1875,7 @@ function makeEditionA(env) {
     // メッセージ: ベゼル帯で文字が欠けないよう、可視領域に単語の切れ目で流し込む
     ctx.fillStyle = '#fff';
     ctx.font = 'bold ' + Math.round(H * 0.07) + 'px sans-serif';
-    drawMessage(MESSAGES[msgIndex], H * 0.93, gap, offsetX);
+    drawMessage(msgs[msgIndex], H * 0.93, gap, offsetX);
 
     if (debug) {
       var d = new Date(t);
@@ -3611,7 +3615,8 @@ function makeEditionB(env) {
     if (!env.isVisible()) { requestAnimationFrame(draw); return; }
     var t = nowMs();
     var ts = t / 1000;
-    var msgIndex = Math.floor(t / MSG_MS) % MESSAGES.length;
+    var msgs = (env.messages ? env.messages() : null) || MESSAGES;
+    var msgIndex = Math.floor(t / MSG_MS) % msgs.length;
     var frame = Math.floor(t / FRAME_MS);
     var P = sceneParams(t);
 
@@ -3707,7 +3712,7 @@ function makeEditionB(env) {
     // メッセージ: ベゼル帯で文字が欠けないよう、可視領域に単語の切れ目で流し込む
     ctx.fillStyle = '#fff';
     ctx.font = 'bold ' + Math.round(H * 0.07) + 'px sans-serif';
-    drawMessage(MESSAGES[msgIndex], H * 0.93, gap, offsetX);
+    drawMessage(msgs[msgIndex], H * 0.93, gap, offsetX);
 
     if (debug) {
       var d = new Date(t);
@@ -5095,6 +5100,13 @@ function makeInteractive(env) {
  *    再生するので、切替の瞬間に絵が飛ばない。累積時刻で駆動するため、
  *    蓄積 (オーブ・レベル・プレゼント) は区間をまたいで継続する。
  *  - 時刻同期 (/time, NTP式) はここで一括して行い、両版で共有する。
+ *  - リモコン: サーバの /state を約1秒ごとに取得し、パネルからの
+ *    上書き (展示の版・シーン強制切替、インタラクティブの強制
+ *    開始/終了、登録メッセージ) を反映する。上書きは発効した
+ *    サーバ時刻 (anchor) を起点に純粋関数として再構成するので、
+ *    取得した瞬間から全台一致する。/state が 3 秒を超えて取得
+ *    できない場合は上書きを無効とし、通常スケジュールで自律動作
+ *    を続ける。
  * ================================================================ */
 (function () {
   'use strict';
@@ -5146,6 +5158,39 @@ function makeInteractive(env) {
   }, 5000);
 
   function serverNow() { return Date.now() + clockOffset; }
+
+  /* ---------- リモコン状態 (/state) の取得 ----------
+   * サーバのリモコンパネル (http://<サーバ>:8000/control) で押された
+   * 「展示の強制切替」「インタラクティブの強制開始/終了」と、登録
+   * メッセージを約1秒ごとに取得する。上書きには発効したサーバ時刻
+   * (anchor) が入っているので、取得した瞬間から全台が絶対時刻の
+   * 純粋関数として同じ表示を再構成できる。
+   * 取得できない状態が 3 秒を超えたら上書きは無効とみなし、通常
+   * スケジュールで自律動作を続ける (フォールバック)。 */
+  var ctl = null;        // /state の最新スナップショット
+  var ctlOkAt = 0;       // 最後に取得成功した時点のサーバ時刻
+  function pollCtl() {
+    fetch('/state', { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.exhibit && d.inter) { ctl = d; ctlOkAt = serverNow(); }
+      })
+      .catch(function () { /* 失敗時は前回値を保持 (古くなれば自動扱い) */ });
+  }
+  pollCtl();
+  setInterval(pollCtl, 1000);
+  function ctlLive() { return !!ctl && (serverNow() - ctlOkAt <= 3000); }
+  function exhibitCtl() { return ctlLive() ? ctl.exhibit : null; }
+  function interCtl() { return ctlLive() ? ctl.inter : null; }
+  // 登録メッセージ (サーバ側)。無い・取得できない間は null を返し、
+  // 各版は組み込みメッセージ (?msgs= 指定を含む) で動作する。
+  function ctlMessages() {
+    if (!ctlLive() || !ctl.messages || !ctl.messages.length) return null;
+    var out = [];
+    for (var i = 0; i < ctl.messages.length; i++) {
+      if (ctl.messages[i] && ctl.messages[i].text) out.push(ctl.messages[i].text);
+    }
+    return out.length ? out : null;
+  }
 
   /* ---------- インタラクティブ時間枠 (絶対時刻の純粋関数) ----------
    * 毎日 SLOT_STARTS の時刻から SLOT_LEN_MS の間だけ有効。
@@ -5252,6 +5297,90 @@ function makeInteractive(env) {
     return ed === 'A' ? Math.floor(local / 80000) % 3 : Math.floor(local / 90000) % 3;
   }
 
+  /* ---------- リモコン上書きを織り込んだスケジュール ----------
+   * 強制切替 (exhibit.force): 指定シーンが anchor (発効したサーバ時刻)
+   *   から始まり、以降は通常のシーン長 (A 80秒 / B 90秒) で進む。
+   *   表示する版の累積時刻 = scene × シーン長 + (t - anchor) とする
+   *   ことで、その版の内部 (シーン補間・通過・蓄積・花火) はすべて
+   *   従来どおり時刻の純粋関数のまま全台一致する。
+   * 切替の瞬間は約4秒のクロスフェードにする。フェードの土台は、
+   *   直前も強制だった場合はその強制表示 (サーバが prev で返す)、
+   *   そうでなければ通常スケジュール。自動に戻す場合も同様に、
+   *   直前の強制表示から通常スケジュールへフェードで戻る。 */
+  function sceneLenOf(ed) { return ed === 'A' ? 80000 : 90000; }
+  function forcedLocal(ed, f, t) {
+    return f.scene * sceneLenOf(ed) + Math.max(0, t - f.anchor);
+  }
+
+  // 版 ed が絶対時刻 t に描くべき累積時刻 (上書き対応版 localTime)
+  function localTimeCtl(ed, t) {
+    var ex = exhibitCtl();
+    if (ex) {
+      if (ex.mode === 'force' && ex.edition) {
+        if (ed === ex.edition) return forcedLocal(ed, ex, t);
+        if (ex.prev && ed === ex.prev.edition && t < ex.anchor + FADE_MS) {
+          return forcedLocal(ed, ex.prev, t);
+        }
+      } else if (ex.mode === 'auto' && ex.prev && ed === ex.prev.edition &&
+                 t < ex.anchor + FADE_MS) {
+        return forcedLocal(ed, ex.prev, t);
+      }
+    }
+    return localTime(ed, t);
+  }
+
+  // t の時点で表示する版 (上書き対応版 editionInfo)。返り値の形は同じ。
+  function dispInfo(t) {
+    var ex = exhibitCtl();
+    if (ex && ex.mode === 'force' && ex.edition) {
+      var E = ex.edition;
+      if (t < ex.anchor + FADE_MS) {
+        var base = ex.prev ? ex.prev.edition : editionInfo(t).cur;
+        if (base !== E) {
+          return { pos: cyclePos(t), cur: base, inc: E,
+                   k: Math.max(0, (t - ex.anchor) / FADE_MS) };
+        }
+      }
+      return { pos: cyclePos(t), cur: E, inc: null, k: 0 };
+    }
+    if (ex && ex.mode === 'auto' && ex.prev && t < ex.anchor + FADE_MS) {
+      var n = editionInfo(t);
+      if (n.cur !== ex.prev.edition) {
+        return { pos: n.pos, cur: ex.prev.edition, inc: n.cur,
+                 k: Math.max(0, (t - ex.anchor) / FADE_MS) };
+      }
+      return n;
+    }
+    return editionInfo(t);
+  }
+
+  /* ---------- インタラクティブ枠 (上書き対応) ----------
+   * 強制開始 (inter.on): anchor を枠の開始として枠外でも開始し、
+   *   「自動に戻す」か強制終了が来るまで続ける。
+   * 強制終了 (inter.off): anchor を含むスケジュール枠だけを抑止
+   *   する。その枠が終われば次の枠からは通常どおり。 */
+  function slotInfoEff(t) {
+    var io = interCtl();
+    if (io) {
+      if (io.mode === 'on' && t >= io.anchor) {
+        return { active: true, index: -1, start: io.anchor, end: Infinity,
+                 nominal: io.anchor, elapsed: t - io.anchor, forced: true };
+      }
+      if (io.mode === 'off') {
+        var si = slotInfo(t);
+        if (si.active) {
+          var sa = slotInfo(io.anchor);
+          if (sa.active && sa.start === si.start) {
+            return { active: false, index: -1, start: 0, end: 0,
+                     nominal: 0, elapsed: 0, suppressed: true };
+          }
+        }
+        return si;
+      }
+    }
+    return slotInfo(t);
+  }
+
   function smoothK(x) {
     x = x < 0 ? 0 : (x > 1 ? 1 : x);
     return x * x * (3 - 2 * x);
@@ -5267,8 +5396,9 @@ function makeInteractive(env) {
       canvas: document.getElementById(cId),
       gl: document.getElementById(gId),
       dbg: document.getElementById(dId),
-      nowMs: function () { return localTime(ed, serverNow()); },
+      nowMs: function () { return localTimeCtl(ed, serverNow()); },
       absNow: serverNow,
+      messages: ctlMessages,
       isVisible: function () { return ed === 'A' ? visA : visB; },
       clockOffset: function () { return clockOffset; },
       lastRtt: function () { return lastRtt; }
@@ -5283,7 +5413,7 @@ function makeInteractive(env) {
 
   function masterLoop() {
     var t = serverNow();
-    var info = editionInfo(t);
+    var info = dispInfo(t);
     visA = info.cur === 'A' || info.inc === 'A';
     visB = info.cur === 'B' || info.inc === 'B';
     var topEd = info.inc || info.cur;
@@ -5294,7 +5424,7 @@ function makeInteractive(env) {
     layerA.style.opacity = info.inc === 'A' ? String(smoothK(info.k)) : '1';
     layerB.style.opacity = info.inc === 'B' ? String(smoothK(info.k)) : '1';
     // インタラクティブ枠: 最前面にフェードで重ね、完全に出たら展示を止める
-    var si = slotInfo(t);
+    var si = slotInfoEff(t);
     var iK = 0;
     if (si.active) {
       iK = Math.min(si.elapsed / IFADE_MS, (si.end - t) / IFADE_MS, 1);
@@ -5309,14 +5439,21 @@ function makeInteractive(env) {
     layerI.style.zIndex = '3';
     layerI.style.opacity = String(smoothK(iK));
     if (debug) {
-      var loc = localTime(info.cur, t);
+      var loc = localTimeCtl(info.cur, t);
+      var exD = exhibitCtl(), ioD = interCtl();
       dbgMaster.textContent =
         'edition=' + (info.inc ? info.cur + '>' + info.inc : info.cur) +
         ' scene=' + (sceneOf(info.cur, loc) + 1) + '\n' +
         'cycle=' + (info.pos / 1000).toFixed(1) + 's / 510s\n' +
         'frame=' + Math.floor(t / FRAME_MS) + '\n' +
         'offset=' + Math.round(clockOffset) + 'ms rtt=' + lastRtt + 'ms\n' +
-        (si.active ? 'mode=interactive slot=' + (si.index + 1) + ' left=' + Math.ceil((si.end - t) / 1000) + 's' : 'mode=exhibition') +
+        'ctl=' + (ctlLive() ? 'live' : 'none') +
+        ' exhibit=' + (exD ? (exD.mode === 'force' ? 'force:' + exD.edition + '/' + (exD.scene + 1) : 'auto') : '-') +
+        ' inter=' + (ioD ? ioD.mode : '-') +
+        ' msgs=' + (ctlMessages() ? ctlMessages().length : 0) + '\n' +
+        (si.active ? (si.forced ? 'mode=interactive FORCED'
+                                 : 'mode=interactive slot=' + (si.index + 1) + ' left=' + Math.ceil((si.end - t) / 1000) + 's')
+                   : 'mode=exhibition') +
         '\n' + dayTimeline(t).join('\n');
     }
     requestAnimationFrame(masterLoop);
@@ -5329,7 +5466,7 @@ function makeInteractive(env) {
     canvas: document.getElementById('cI'),
     dbg: document.getElementById('dbgI'),
     absNow: serverNow,
-    slotInfo: slotInfo,
+    slotInfo: slotInfoEff,
     clockOffset: function () { return clockOffset; },
     lastRtt: function () { return lastRtt; }
   };
@@ -5345,7 +5482,13 @@ function makeInteractive(env) {
       slotWindow: slotWindow,
       nextBoundary: nextBoundary,
       dayTimeline: dayTimeline,
-      CYCLE_MS: CYCLE_MS
+      CYCLE_MS: CYCLE_MS,
+      dispInfo: dispInfo,
+      localTimeCtl: localTimeCtl,
+      slotInfoEff: slotInfoEff,
+      ctlMessages: ctlMessages,
+      ctl: function () { return ctl; },
+      ctlLive: ctlLive
     };
   }
 

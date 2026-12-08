@@ -10,6 +10,14 @@
     (動き量・重心・音量・拍手カウンタ) を受け取り (POST)、
     全台分をまとめて返す (GET)。値はメモリ上だけに保持し、
     ディスクには一切記録しない。数値以外は扱わない。
+  - /control でリモコンパネル (control.html) を配信し、POST で
+    「展示の強制切替」「インタラクティブの強制開始/終了」
+    「表示メッセージの登録」を受け付ける。現在の上書き状態と
+    登録メッセージは /state で全台に配る (クライアントは約1秒
+    ごとに取得し、サーバ時刻のアンカーから表示を再構成する)。
+    上書き状態はメモリ上のみ (再起動で自動運用に戻る)。
+    登録メッセージだけは messages.json に永続化する。
+    LAN 内利用前提で認証は付けていない (README 参照)。
 
 使い方 (左端の iMac で):
     python sync-server.py      # Python 2.7 でも可
@@ -47,6 +55,11 @@ except ImportError:
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8000
 
+try:
+    str_types = basestring  # noqa: F821  (Python 2: json は unicode を返す)
+except NameError:
+    str_types = str
+
 
 def _log(text):
     sys.stdout.write(text + "\n")
@@ -70,6 +83,128 @@ def _clamp01(v):
     if v > 1.0:
         return 1.0
     return v
+
+
+# ---------- リモコン (/control / /state) の共有ストア ----------
+# 上書き状態 (override) はメモリ上のみ。再起動すれば自動運用に戻る。
+#   exhibit: {"mode": "auto"|"force", "edition": "A"|"B"|None,
+#             "scene": 0..2|None, "anchor": 発効したサーバ時刻 ms,
+#             "prev": 直前の force の {edition, scene, anchor} | None,
+#             "seq": コマンド受理ごとの連番}
+#     prev は切替直後のクロスフェード (約4秒) のためだけに使う。
+#   inter:   {"mode": "auto"|"on"|"off", "anchor": サーバ時刻 ms, "seq": 連番}
+#     "off" は anchor を含むスケジュール枠だけを抑止する (クライアント側で判定)。
+CTL_LOCK = threading.Lock()
+CTL = {
+    "exhibit": {"mode": "auto", "edition": None, "scene": None,
+                "anchor": 0, "prev": None, "seq": 0},
+    "inter": {"mode": "auto", "anchor": 0, "seq": 0},
+}
+
+# ---------- 表示メッセージ (messages.json に永続化) ----------
+MSG_FILE = os.path.join(HERE, "messages.json")
+MSG_MAX_ITEMS = 30
+MSG_MAX_LEN = 60
+MSG_LOCK = threading.Lock()
+MSGS = {"nextId": 1, "items": []}   # items: [{"id": int, "text": str}]
+
+
+def _msg_save():
+    tmp = MSG_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(json.dumps(MSGS, ensure_ascii=False))
+    os.rename(tmp, MSG_FILE)
+
+
+def _msg_load():
+    global MSGS
+    try:
+        with open(MSG_FILE, "rb") as f:
+            data = json.loads(f.read().decode("utf-8"))
+        items = []
+        for it in data.get("items", []):
+            text = it.get("text")
+            mid = it.get("id")
+            if isinstance(text, str_types) and text and isinstance(mid, int):
+                items.append({"id": mid, "text": text[:MSG_MAX_LEN]})
+        nxt = data.get("nextId")
+        if not isinstance(nxt, int) or nxt < 1:
+            nxt = (max([i["id"] for i in items]) + 1) if items else 1
+        MSGS = {"nextId": nxt, "items": items[:MSG_MAX_ITEMS]}
+    except Exception:
+        MSGS = {"nextId": 1, "items": []}
+
+
+def ctl_snapshot():
+    now = int(time.time() * 1000)
+    with CTL_LOCK:
+        exhibit = dict(CTL["exhibit"])
+        inter = dict(CTL["inter"])
+    with MSG_LOCK:
+        msgs = [dict(m) for m in MSGS["items"]]
+    return {"now": now, "exhibit": exhibit, "inter": inter, "messages": msgs}
+
+
+def ctl_command(data):
+    """POST /control のコマンドを適用し、新しいスナップショットを返す。
+    不正なコマンドは ValueError (→ 400)。"""
+    cmd = data.get("cmd")
+    now = int(time.time() * 1000)
+    if cmd in ("exhibit.force", "exhibit.auto"):
+        with CTL_LOCK:
+            ex = CTL["exhibit"]
+            prev = None
+            if ex["mode"] == "force":
+                prev = {"edition": ex["edition"], "scene": ex["scene"],
+                        "anchor": ex["anchor"]}
+            if cmd == "exhibit.force":
+                edition = data.get("edition")
+                scene = data.get("scene")
+                if edition not in ("A", "B"):
+                    raise ValueError("bad edition")
+                if not isinstance(scene, int) or isinstance(scene, bool) \
+                        or scene < 0 or scene > 2:
+                    raise ValueError("bad scene")
+                CTL["exhibit"] = {"mode": "force", "edition": edition,
+                                  "scene": scene, "anchor": now,
+                                  "prev": prev, "seq": ex["seq"] + 1}
+            else:
+                CTL["exhibit"] = {"mode": "auto", "edition": None,
+                                  "scene": None, "anchor": now,
+                                  "prev": prev, "seq": ex["seq"] + 1}
+    elif cmd in ("inter.on", "inter.off", "inter.auto"):
+        with CTL_LOCK:
+            it = CTL["inter"]
+            mode = cmd.split(".")[1]
+            CTL["inter"] = {"mode": mode, "anchor": now, "seq": it["seq"] + 1}
+    elif cmd == "msg.add":
+        text = data.get("text")
+        if not isinstance(text, str_types):
+            raise ValueError("bad text")
+        text = text.strip()
+        if not text:
+            raise ValueError("empty text")
+        if len(text) > MSG_MAX_LEN:
+            raise ValueError("text too long")
+        with MSG_LOCK:
+            if len(MSGS["items"]) >= MSG_MAX_ITEMS:
+                raise ValueError("too many messages")
+            MSGS["items"].append({"id": MSGS["nextId"], "text": text})
+            MSGS["nextId"] += 1
+            _msg_save()
+    elif cmd == "msg.del":
+        mid = data.get("id")
+        if not isinstance(mid, int) or isinstance(mid, bool):
+            raise ValueError("bad id")
+        with MSG_LOCK:
+            before = len(MSGS["items"])
+            MSGS["items"] = [m for m in MSGS["items"] if m["id"] != mid]
+            if len(MSGS["items"]) == before:
+                raise ValueError("no such id")
+            _msg_save()
+    else:
+        raise ValueError("unknown cmd")
+    return ctl_snapshot()
 
 
 def sense_store(panel, vals):
@@ -103,6 +238,27 @@ def _send_json(handler, code, obj):
 
 
 def handle_post(handler):
+    if handler.path.startswith("/control"):
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+        except Exception:
+            length = 0
+        raw = handler.rfile.read(length) if length > 0 else b""
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            _send_json(handler, 400, {"error": "bad json"})
+            return
+        if not isinstance(data, dict):
+            _send_json(handler, 400, {"error": "bad body"})
+            return
+        try:
+            snap = ctl_command(data)
+        except ValueError as e:
+            _send_json(handler, 400, {"error": str(e)})
+            return
+        _send_json(handler, 200, snap)
+        return
     if not handler.path.startswith("/sense"):
         _send_json(handler, 404, {"error": "not found"})
         return
@@ -166,6 +322,24 @@ def handle_get(handler):
     if handler.path.startswith("/sense"):
         _send_json(handler, 200, sense_snapshot())
         return
+    if handler.path.startswith("/state"):
+        _send_json(handler, 200, ctl_snapshot())
+        return
+    if handler.path == "/control" or handler.path.startswith("/control?"):
+        # リモコンパネル (control.html) をキャッシュなしで返す
+        try:
+            with open(os.path.join(HERE, "control.html"), "rb") as f:
+                data = f.read()
+        except Exception:
+            _send_json(handler, 404, {"error": "control.html not found"})
+            return
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(data)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(data)
+        return
     if handler.path.startswith("/time"):
         body = json.dumps({"now": int(time.time() * 1000)}).encode("utf-8")
         handler.send_response(200)
@@ -196,13 +370,14 @@ def log_filtered(handler, fmt, args):
         msg = fmt % args
     except Exception:
         msg = str(fmt)
-    if "/time" not in msg and "/sense" not in msg:
+    if "/time" not in msg and "/sense" not in msg and "/state" not in msg:
         _log("%s %s" % (handler.client_address[0], msg))
 
 
 if __name__ == "__main__":
     if not PY3:
         os.chdir(HERE)
+    _msg_load()
     _log("Serving %s on port %d (python %s)" % (HERE, PORT, sys.version.split()[0]))
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
