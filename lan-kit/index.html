@@ -3767,8 +3767,8 @@ function makeEditionB(env) {
 /*
  * インタラクティブ・メディアアート「歩くイルミネーション + ハンドベル合唱」
  *  - 展示 (版A/B) とは独立した作品。時間枠の間だけ全面切替する。
- *  - 時間枠: 毎日 11:35 / 12:05 / 13:05 / 14:05 / 15:05 / 16:05 / 17:05 /
- *    18:05 / 19:05 から各 10 分 (1 日 9 枠, 統合マスタの SLOT_STARTS で変更可)。
+ *  - 時間枠: 毎日 11:35 から 25 分間隔で 18 回 (11:35, 12:00, 12:25,
+ *    ..., 18:40) から各 10 分 (1 日 18 枠, 統合マスタの SLOT_STARTS で変更可)。
  *    開始・終了はサーバ時刻の純粋関数で全台一致。切替フェードは
  *    統合マスタ側 (レイヤ不透明度) で行う。
  *  - カメラ: 映像は表示・保存・送信を一切しない。64x48 に縮小して
@@ -3835,8 +3835,8 @@ function makeInteractive(env) {
   ];
   // この作品は 12 月テーマのコンテンツ (季節の進行は 12/1 -> 12/25 の範囲で完結)
   // 性格は枠の開始時刻 (吸着後) の「時」で決める: 昼 (11・12・13 時台) /
-  // 午後 (14・15・16 時台) / 夕方 (17 時台以降)。元の 3 枠 (12:05=昼,
-  // 15:05=午後, 17:05=夕方) の割り当てを 9 枠に自然に拡張したもの。
+  // 午後 (14・15・16 時台) / 夕方 (17・18 時台)。元の 3 枠 (12:05=昼,
+  // 15:05=午後, 17:05=夕方) の割り当てを 18 枠に自然に拡張したもの。
   function slotChar(info) {
     var h = new Date(info.start).getHours();
     if (h < 14) return SLOT_CHAR[0];
@@ -3912,23 +3912,30 @@ function makeInteractive(env) {
     return MOTIFS[Math.floor(rnd(seed * 13 + salt * 7 + 5) * MOTIFS.length) % MOTIFS.length];
   }
 
-  /* ---------- 決定的な仕掛け: 裏テーマ「違和感」 (周期つき) ----------
+  /* ---------- 決定的な仕掛け: 裏テーマ「違和感」 (ポリリズム) ----------
    * 通常表示では一切説明しない。debug=1 のときだけ周期と予定を表示する。
    *
-   * 周期設計: 発生機会の単位は枠内ローカルの 10 秒ティック
-   * (tick = floor(elapsed / 10)、枠は公称 60 ティック)。
-   *   世界の瞬き       : 周期 15 ティック (150 秒)
-   *   落ちる湯気の増加 : 周期 15 ティック (瞬きと同位相 → 常に同期する)
-   *   ベルの半拍遅れ   : 周期 10 ティック (100 秒)
-   *   ベルの音程ずれ   : 周期 30 ティック (300 秒)
-   *   フレーズ短調化   : 周期 30 ティック (音程ずれと同位相)
-   * 位相 (offset) はすべてクライマックス tick c0 (枠・日ごとに 9..17) に
-   * 揃えてある: 各要素の offset = c0 をその周期で割った剰余なので、
-   * tick = c0 と c0 + 30 では全要素の周期が公倍数として一致し、
-   * 全違和感が同時に発生する (隠れたクライマックス)。
-   * → クライマックスは各枠 2 回・1 日 18 回 (9 枠)。強さは通常時の微かさのまま。
-   * 常駐型 (ズレ電球 / 白電球カウントダウン / 遅い波) はクライマックスの
-   * 6 秒間だけ際立つ形で参加する。 */
+   * 周期設計: 1 拍 = 2 秒 (約 30 BPM) を単位とするポリリズム。
+   * 5 要素の周期は 2・3・4・5・7 拍 (小さい拍数ほど頻繁):
+   *   落ちる湯気の増加 : 2 拍 ( 4 秒) — 最も頻繁・最も目立たない視覚系
+   *   ベルの半拍遅れ   : 3 拍 ( 6 秒) — ベル系で最も subtle
+   *   世界の瞬き       : 4 拍 ( 8 秒) — 視覚系
+   *   ベルの音程ずれ   : 5 拍 (10 秒)
+   *   フレーズ短調化   : 7 拍 (14 秒) — 最も稀 (フレーズ末尾でしか顕れない)
+   * 発生判定の単位は枠内ローカルの 1 秒 (tick = floor(elapsed))。
+   * 全要素は共通の位相 φ (枠ごとにシードで 60〜540 秒) を共有し、
+   * elapsed ≡ φ (mod 周期) で発火する。周期の最小公倍数は
+   * 420 拍 = 840 秒なので、全要素の一致 (クライマックス) は
+   * φ + 840k のみ。枠 (600〜690 秒) より 840 が大きいため、
+   * φ を枠内に置けばクライマックスは各枠ちょうど 1 回になる。
+   * 部分一致は各周期の公倍数で豊富に起こる (例: 湯気と瞬きは
+   * 8 秒ごと、遅れと音程ずれは 30 秒ごとに重なる)。
+   * ベル系のアーム (遅れ・音程ずれ・短調化) は周期が短い分、
+   * 発火から周期の半分だけ有効な「有効窓」を持つ: 窓を過ぎた
+   * アームは失効するので、違和感は頻繁だが毎回は乗らない。
+   * 強さは通常時の微かさのまま。
+   * 常駐型 (ズレ電球 / 白電球カウントダウン / オーロラ帯) は
+   * クライマックスの 6 秒間だけ際立つ形で参加する。 */
   var TOTAL_BULBS = PANELS * 3 * 8;
   var whiteRank = null;
   function ensureWhiteRank() {
@@ -3939,8 +3946,14 @@ function makeInteractive(env) {
     whiteRank = new Array(TOTAL_BULBS);
     for (i = 0; i < order.length; i++) whiteRank[order[i]] = i;
   }
-  var DIS_TICK_S = 10;
-  var DIS_PERIODS = { blink: 15, fall: 15, late: 10, detune: 30, minor: 30 };  // ティック単位
+  var DIS_TICK_S = 1;   // 発生判定の単位は 1 秒
+  var DIS_BEAT_S = 2;   // 1 拍 = 2 秒 (約 30 BPM)
+  var DIS_LOOP_S = 840; // 全要素の一致間隔 = LCM(2,3,4,5,7) 拍 = 420 拍 = 840 秒
+  // 要素ごとの周期 (拍): 頻繁な側は視覚系、長い側はベル系に割り当てる
+  var DIS_BEATS = { fall: 2, late: 3, blink: 4, detune: 5, minor: 7 };
+  var DIS_PERIODS = { blink: 8, fall: 4, late: 6, detune: 10, minor: 14 };       // 秒 (= 拍 × 2)
+  var DIS_COUNTS = { blink: 105, fall: 210, late: 140, detune: 84, minor: 60 };  // 840 秒あたりの発火回数
+  var DIS_ARM_FRAC = 0.5;   // アームの有効窓 = 周期 × この割合 (過ぎたら失効)
   function dissonancePlan(info) {
     var seed = slotSeed(info);
     var d = new Date(info.start);
@@ -3953,16 +3966,19 @@ function makeInteractive(env) {
     plan.slowDir = rnd(seed * 61 + 1) > 0.5 ? 1 : -1;
     // 白く灯る電球の数 = クリスマスまでの日数 (12/1 -> 25 個, 12/25 -> 1 個)
     plan.whiteCount = (d.getMonth() === 11) ? (26 - d.getDate()) : 0;
-    // クライマックス tick と各要素の位相 (すべて c0 起点で揃える)。
-    // c0 は 9..17: 次の一致点 c0+60 が最長枠 (690 秒) の外に出る範囲にし、
-    // 枠内の全一致はちょうど 2 回 (c0, c0+30) に限る。
-    plan.c0 = 9 + Math.floor(rnd(seed * 67 + 11) * 9);
-    plan.offBlink = plan.c0 % DIS_PERIODS.blink;
-    plan.offFall = plan.offBlink;
-    plan.offLate = plan.c0 % DIS_PERIODS.late;
-    plan.offDetune = plan.c0 % DIS_PERIODS.detune;
-    plan.offMinor = plan.c0 % DIS_PERIODS.minor;
-    plan.climaxSecs = [plan.c0 * DIS_TICK_S, (plan.c0 + 30) * DIS_TICK_S];
+    // 全要素共通の位相 φ (枠ごとにシードで決まる 60〜540 秒)。
+    // 各要素は elapsed ≡ φ (mod 周期) で発火し、offset は φ を周期で
+    // 割った剰余として持つ。全要素が一致するのは φ + 840k のみで、
+    // それがクライマックス。840 は最長枠 (690 秒) より大きく、
+    // φ は枠内 (60〜540 < 600) にあるため、クライマックスは
+    // 各枠ちょうど 1 回だけ入る。
+    plan.phase = 60 + Math.floor(rnd(seed * 67 + 11) * 481);
+    plan.offBlink = plan.phase % DIS_PERIODS.blink;
+    plan.offFall = plan.phase % DIS_PERIODS.fall;
+    plan.offLate = plan.phase % DIS_PERIODS.late;
+    plan.offDetune = plan.phase % DIS_PERIODS.detune;
+    plan.offMinor = plan.phase % DIS_PERIODS.minor;
+    plan.climaxSecs = [plan.phase];
     return plan;
   }
   function disTick(elapsedS) { return Math.floor(elapsedS / DIS_TICK_S); }
@@ -3985,11 +4001,19 @@ function makeInteractive(env) {
     for (var tk = 0; tk <= maxTick; tk++) if (disArmed(plan, kind, tk)) out.push(tk * DIS_TICK_S);
     return out;
   }
+  // kind の直近の発火秒 (elapsedS 以下で最大の発火秒)。無ければ -1
+  function disLastFire(plan, kind, elapsedS) {
+    var per = DIS_PERIODS[kind];
+    var s = Math.floor(elapsedS);
+    var m = (s - disOffset(plan, kind)) % per;
+    if (m < 0) m += per;
+    var last = s - m;
+    return last >= 0 ? last : -1;
+  }
   // elapsedS が「世界の瞬き」の窓 [b, b+1.1) 内なら窓の開始秒、なければ -1
   function blinkStartAt(plan, elapsedS) {
-    var tk = disTick(elapsedS);
-    if (disArmed(plan, 'blink', tk) && elapsedS - tk * DIS_TICK_S < 1.1) return tk * DIS_TICK_S;
-    return -1;
+    var lf = disLastFire(plan, 'blink', elapsedS);
+    return (lf >= 0 && elapsedS - lf < 1.1) ? lf : -1;
   }
   // elapsedS がクライマックス窓 [c, c+6) 内なら窓の開始秒、なければ -1
   function climaxStartAt(plan, elapsedS) {
@@ -4000,13 +4024,15 @@ function makeInteractive(env) {
     return -1;
   }
   function isClimaxTick(plan, tick) {
-    return tick * DIS_TICK_S === plan.climaxSecs[0] || tick * DIS_TICK_S === plan.climaxSecs[1];
+    var sec = tick * DIS_TICK_S;
+    for (var i = 0; i < plan.climaxSecs.length; i++) if (sec === plan.climaxSecs[i]) return true;
+    return false;
   }
-  // その瞬間に余分に落ちる湯気の粒数 (クライマックスで最大)
+  // その瞬間に余分に落ちる湯気の粒数 (発火から周期の半分だけ増え、クライマックスで最大)
   function fallExtraAt(plan, elapsedS) {
     if (climaxStartAt(plan, elapsedS) >= 0) return 4;
-    if (disArmed(plan, 'fall', disTick(elapsedS))) return 2;
-    return 0;
+    var lf = disLastFire(plan, 'fall', elapsedS);
+    return (lf >= 0 && elapsedS - lf < DIS_PERIODS.fall * DIS_ARM_FRAC) ? 2 : 0;
   }
   // debug 用: elapsedS より後で最初の発生秒。無ければ -1
   function disNext(plan, kind, elapsedS) {
@@ -4267,18 +4293,20 @@ function makeInteractive(env) {
   }
   function noteOwner(idx) { return ((idx % PANELS) + PANELS) % PANELS; }
   var curPlan = null, curElapsed = 0;
-  // 違和感のアーム: 周期 tick で立ち、自分の担当音を鳴らした台だけが消費する。
-  // アームの立つ時刻は絶対時刻から決定的に決まるため全台で一致する。
-  var armLate = false, armDetune = false, armMinor = false;
+  // 違和感のアーム: 周期の発火秒で立ち、自分の担当音を鳴らした台だけが
+  // 消費する。アームは「有効期限 (枠内 elapsed 秒)」で保持し、発火から
+  // 周期の半分 (DIS_ARM_FRAC) を過ぎると失効する (短い周期でも全音に
+  // 乗らないための窓)。立つ時刻は絶対時刻から決定的に決まるため全台で一致する。
+  var armLateUntil = 0, armDetuneUntil = 0, armMinorUntil = 0;
   var lastDisTick = -1, climaxRungFor = {};
   function playNote(idx, vol, delaySec, decay, fmult, minorLast) {
     // その音の担当台だけが鳴らす (全台のスピーカーで一つの合唱にする)
     if (isPanel && noteOwner(idx) !== panel) return false;
     var f = SCALE[((idx % SCALE.length) + SCALE.length) % SCALE.length] * (fmult || 1);
     var dl = delaySec || 0;
-    // 仕掛け: アームされた周期違和感をこの 1 音に適用 (遅れ優先、1 音に 1 つまで)
-    if (armLate) { armLate = false; dl += 0.22; }
-    else if (armDetune) { armDetune = false; f *= 1.018; }
+    // 仕掛け: 有効窓内のアームをこの 1 音に適用 (遅れ優先、1 音に 1 つまで)
+    if (curElapsed < armLateUntil) { armLateUntil = 0; dl += 0.22; }
+    else if (curElapsed < armDetuneUntil) { armDetuneUntil = 0; f *= 1.018; }
     if (minorLast) f *= 0.944;
     bell(f, vol, dl, decay);
     return true;
@@ -4292,8 +4320,9 @@ function makeInteractive(env) {
     }
     for (var j = 0; j < list.length; j++) {
       var isLast = j === list.length - 1;
-      var played = playNote(list[j][0], vol, (whenDelay || 0) + list[j][1] * motif.beat, 3.4, 1, isLast && armMinor);
-      if (isLast && played && armMinor) armMinor = false;
+      var minorArmed = isLast && curElapsed < armMinorUntil;
+      var played = playNote(list[j][0], vol, (whenDelay || 0) + list[j][1] * motif.beat, 3.4, 1, minorArmed);
+      if (minorArmed && played) armMinorUntil = 0;
     }
   }
   /* ---------- 環境音パッドの抑揚 (通低音の改善) ----------
@@ -4521,7 +4550,7 @@ function makeInteractive(env) {
       sensorStart(); senseStart(); audioStart();
       E = [0, 0, 0, 0, 0, 0]; waves = []; bursts = [];
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
-      armLate = false; armDetune = false; armMinor = false;
+      armLateUntil = 0; armDetuneUntil = 0; armMinorUntil = 0;
       lastDisTick = -1; climaxRungFor = {};
       ambientTickSeen = -1; padChordIdx = -1;
     }
@@ -4545,9 +4574,9 @@ function makeInteractive(env) {
     if (lastDisTick < 0) lastDisTick = dTick - 1;
     if (dTick > lastDisTick) {
       for (var tk2 = lastDisTick + 1; tk2 <= dTick; tk2++) {
-        if (disArmed(plan, 'late', tk2)) armLate = true;
-        if (disArmed(plan, 'detune', tk2)) armDetune = true;
-        if (disArmed(plan, 'minor', tk2)) armMinor = true;
+        if (disArmed(plan, 'late', tk2)) armLateUntil = tk2 + DIS_PERIODS.late * DIS_ARM_FRAC;
+        if (disArmed(plan, 'detune', tk2)) armDetuneUntil = tk2 + DIS_PERIODS.detune * DIS_ARM_FRAC;
+        if (disArmed(plan, 'minor', tk2)) armMinorUntil = tk2 + DIS_PERIODS.minor * DIS_ARM_FRAC;
         if (isClimaxTick(plan, tk2)) {
           var cKey = info.start + ':climax:' + tk2;
           if (!climaxRungFor[cKey]) {
@@ -4657,6 +4686,65 @@ function makeInteractive(env) {
     if (debug) updateDebug(t, info, ch, ph, theme, sP, plan);
   }
 
+  /* ---------- オーロラ帯 (光の帯のスイープ) ----------
+   * 遅い波・レア sweep・フィナーレ掃引で共用する半透明のカーテン。
+   * 帯の中心と幅はパノラマ仮想座標で定義し、上端のうねりと縦の襞は
+   * 仮想座標 x と絶対時刻だけの純粋関数なので、全台で位置・形が一致
+   * する。色は緑→青緑→青→紫の縦グラデーションで、彩度と不透明度は
+   * 暖色の会場と喧嘩しない範囲に抑える。 */
+  var AURORA_HW_PANELS = 1.25;   // 半幅 = 1.25 台分 → 全幅 2.5 台分
+  // 常駐のオーロラ帯 (旧・遅い波): 枠の実効時間かけて全体を横断する
+  function auroraBandAt(plan, elapsedS, slotDurS) {
+    var vw = viewWidth();
+    var p = clamp(elapsedS / slotDurS, 0, 1);
+    var cx = (plan.slowDir > 0 ? p : 1 - p) * vw;
+    return { cx: cx, hw: zoneStep() * AURORA_HW_PANELS, panels: 2 * AURORA_HW_PANELS };
+  }
+  // カーテン上端の高さ (仮想座標 x と絶対時刻 ts の純粋関数)
+  function auroraTopY(x, ts, yBase, wob) {
+    return yBase + wob * (Math.sin(x * 0.0040 + ts * 0.21) * 0.6 +
+                          Math.sin(x * 0.0013 - ts * 0.13) * 0.4);
+  }
+  // cx: 帯の中心 (仮想座標), hw: 半幅 (仮想座標), yBase/yBot: 上端基準と下端,
+  // aMax: 不透明度の上限, ts: 絶対時刻 (秒), off: 自台のオフセット, wob: うねり量
+  function drawAuroraBand(cx, hw, yBase, yBot, aMax, ts, off, wob) {
+    var x0 = Math.max(cx - hw, off - 60), x1 = Math.min(cx + hw, off + W + 60);
+    if (x1 <= x0 || aMax <= 0.002) return;
+    var step = 30, x, y;
+    ctx.save();
+    ctx.beginPath();
+    for (x = x0; x <= x1; x += step) {
+      y = auroraTopY(x, ts, yBase, wob);
+      if (x === x0) ctx.moveTo(x - off, y); else ctx.lineTo(x - off, y);
+    }
+    ctx.lineTo(x1 - off, auroraTopY(x1, ts, yBase, wob));
+    ctx.lineTo(x1 - off, yBot);
+    ctx.lineTo(x0 - off, yBot);
+    ctx.closePath();
+    var g = ctx.createLinearGradient(0, yBase - wob, 0, yBot);
+    g.addColorStop(0, 'rgba(120,255,190,' + (aMax * 0.95).toFixed(3) + ')');
+    g.addColorStop(0.38, 'rgba(64,224,190,' + (aMax * 0.70).toFixed(3) + ')');
+    g.addColorStop(0.68, 'rgba(80,150,255,' + (aMax * 0.42).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(150,110,255,0)');
+    ctx.fillStyle = g;
+    ctx.fill();
+    // 縦の襞: 帯の中をゆっくり流れる明るい筋 (カーテン形状でクリップ)
+    ctx.clip();
+    ctx.globalCompositeOperation = 'lighter';
+    for (var j = 0; j < 5; j++) {
+      var fx = cx - hw + (j + 0.5) * (2 * hw / 5) + Math.sin(ts * 0.17 + j * 1.93) * hw * 0.05;
+      var fw = hw * 0.20;
+      if (fx + fw < x0 || fx - fw > x1) continue;
+      var fg = ctx.createLinearGradient(fx - fw - off, 0, fx + fw - off, 0);
+      fg.addColorStop(0, 'rgba(170,255,215,0)');
+      fg.addColorStop(0.5, 'rgba(170,255,215,' + (aMax * 0.30).toFixed(3) + ')');
+      fg.addColorStop(1, 'rgba(170,255,215,0)');
+      ctx.fillStyle = fg;
+      ctx.fillRect(fx - fw - off, yBase - wob * 1.6, fw * 2, yBot - yBase + wob * 1.6);
+    }
+    ctx.restore();
+  }
+
   function draw(t, info, ch, ph, theme, seed, sP, rares, plan) {
     ensureSprites();
     ensureWhiteRank();
@@ -4670,9 +4758,10 @@ function makeInteractive(env) {
     var groundY = H * 0.70;
     var bright = ch.bright * ph.def.bright * (0.82 + 0.45 * bustle);
     var seasonRich = 0.55 + 0.45 * sP;
-    // 仕掛け: 枠の実効時間かけて横断する非常に遅い波の現在位置 (仮想座標)
-    var slowP = clamp(elapsedS / ((info.end - info.start) / 1000), 0, 1);
-    var slowX = (plan.slowDir > 0 ? slowP : 1 - slowP) * vw;
+    // 仕掛け: 枠の実効時間かけて横断するオーロラ帯 (旧・遅い波) の中心 (仮想座標)
+    var slotDurS = (info.end - info.start) / 1000;
+    var aurora = auroraBandAt(plan, elapsedS, slotDurS);
+    var slowX = aurora.cx;
 
     /* 空 */
     var g = ctx.createLinearGradient(0, 0, 0, H);
@@ -4726,13 +4815,10 @@ function makeInteractive(env) {
       ctx.globalAlpha = 1;
     }
 
-    // 遅い波の帯 (ごく微か)
-    var sg = ctx.createLinearGradient(slowX - vw * 0.09 - off, 0, slowX + vw * 0.09 - off, 0);
-    sg.addColorStop(0, 'rgba(255,220,170,0)');
-    sg.addColorStop(0.5, 'rgba(255,220,170,' + (0.05 * bright).toFixed(3) + ')');
-    sg.addColorStop(1, 'rgba(255,220,170,0)');
-    ctx.fillStyle = sg;
-    ctx.fillRect(slowX - vw * 0.09 - off, H * 0.18, vw * 0.18, H * 0.5);
+    // オーロラ帯 (常駐): 2.5 台分幅のカーテンが枠の間ゆっくり横断する。
+    // クライマックスの間だけ少し際立つ (常駐型のクライマックス参加)。
+    var auroraA = 0.13 * bright * (climaxStartAt(plan, elapsedS) >= 0 ? 1.7 : 1);
+    drawAuroraBand(aurora.cx, aurora.hw, H * 0.10, H * 0.68, auroraA, ts, off, H * 0.045);
 
     drawSteam(t, ch, ph, theme, vw, off, bright, plan, elapsedS);
     drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS);
@@ -4815,7 +4901,7 @@ function makeInteractive(env) {
             // クライマックス: カウントダウンの白電球がその瞬間だけ一斉に瞬く
             twk = 0.5 + 0.5 * Math.sin(Math.PI * (elapsedS - cStart) / 2.2);
           }
-          var slowLift = (inClimax ? 0.11 : 0.06) * Math.max(0, 1 - Math.abs(bx + off - slowX) / (span * 0.6));
+          var slowLift = (inClimax ? 0.13 : 0.08) * Math.max(0, 1 - Math.abs(bx + off - slowX) / (zoneStep() * AURORA_HW_PANELS));
           var on = (0.30 + 0.55 * twk + act * 0.75 + bustle * 0.15 + slowLift) * bright;
           var col = isWhite ? [255, 244, 224] : bulbColor(bi + Math.floor(rnd(seed + bi) * 3), ch, seasonRich);
           if (isOdd && !isWhite) col = mixc(col, [198, 218, 255], inClimax ? 0.52 : 0.38);
@@ -4948,14 +5034,10 @@ function makeInteractive(env) {
       var age = elapsed - ev.at;
       if (ev.type === 'sweep' && age >= 0 && age < 3.2) {
         var p = age / 3.2;
-        var cx = (-0.1 + 1.2 * p) * vw - off;
-        var grd = ctx.createLinearGradient(cx - vw * 0.05, 0, cx + vw * 0.05, 0);
-        var a = 0.34 * Math.sin(Math.PI * p) * bright;
-        grd.addColorStop(0, 'rgba(255,220,160,0)');
-        grd.addColorStop(0.5, 'rgba(255,220,160,' + clamp(a, 0, 0.4).toFixed(3) + ')');
-        grd.addColorStop(1, 'rgba(255,220,160,0)');
-        ctx.fillStyle = grd;
-        ctx.fillRect(cx - vw * 0.05, 0, vw * 0.1, H);
+        var cxv = (-0.1 + 1.2 * p) * vw;
+        var a = 0.32 * Math.sin(Math.PI * p) * bright;
+        drawAuroraBand(cxv, zoneStep() * 1.0, -H * 0.04, H * 0.90,
+                       clamp(a, 0, 0.36), t / 1000, off, H * 0.035);
         // sweep が自ゾーンを通過する瞬間にベル (担当台のみ)
         var key = info.start + ':sweep:' + ev.window;
         if (!sweepRungFor[key] && isPanel) {
@@ -4999,23 +5081,19 @@ function makeInteractive(env) {
     }
   }
 
-  /* フィナーレの大きな掃引 (4 秒グリッド、絶対時刻で全台一致) */
+  /* フィナーレの大きな掃引 (4 秒グリッド、絶対時刻で全台一致)。
+   * 2.5 台分幅のオーロラ帯が全幅を掃く。ベルの判定は帯の中心で行う。 */
   function drawFinaleSweep(t, vw, off, bright) {
     var cyc = (t % 4000) / 4000;
     if (cyc > 0.65) return;
     var p = cyc / 0.65;
-    var cx = (-0.1 + 1.2 * p) * vw - off;
-    var grd = ctx.createLinearGradient(cx - vw * 0.07, 0, cx + vw * 0.07, 0);
+    var sweepX = (-0.1 + 1.2 * p) * vw;
     var a = 0.30 * Math.sin(Math.PI * p) * bright;
-    grd.addColorStop(0, 'rgba(255,226,170,0)');
-    grd.addColorStop(0.5, 'rgba(255,226,170,' + clamp(a, 0, 0.35).toFixed(3) + ')');
-    grd.addColorStop(1, 'rgba(255,226,170,0)');
-    ctx.fillStyle = grd;
-    ctx.fillRect(cx - vw * 0.07, 0, vw * 0.14, H);
+    drawAuroraBand(sweepX, zoneStep() * AURORA_HW_PANELS, -H * 0.04, H * 0.92,
+                   clamp(a, 0, 0.34), t / 1000, off, H * 0.03);
     var sweepId = Math.floor(t / 4000);
     var key = 'fin:' + sweepId;
     if (isPanel && !sweepRungFor[key]) {
-      var sweepX = (-0.1 + 1.2 * p) * vw;
       if (sweepX >= zoneCenter(panel)) {
         sweepRungFor[key] = true;
         if (audio.live) bell(SCALE[panel], 0.13, 0, 3.4);
@@ -5047,10 +5125,10 @@ function makeInteractive(env) {
       ' claps=' + sensor.clapSeq +
       ' offset=' + Math.round(env.clockOffset()) + 'ms rtt=' + env.lastRtt() + 'ms\n' +
       'odd bulb#' + plan.oddBulb + ' white=' + plan.whiteCount + ' fall=' + plan.fallSteam +
-      ' slow=' + (plan.slowDir > 0 ? 'L>R' : 'R>L') + ' (resident)\n' +
+      ' aurora=' + (plan.slowDir > 0 ? 'L>R' : 'R>L') + ' (2.5 panels, resident)\n' +
       'periods blink=' + (DIS_PERIODS.blink * DIS_TICK_S) + 's fall=' + (DIS_PERIODS.fall * DIS_TICK_S) +
       's late=' + (DIS_PERIODS.late * DIS_TICK_S) + 's detune=' + (DIS_PERIODS.detune * DIS_TICK_S) +
-      's minor=' + (DIS_PERIODS.minor * DIS_TICK_S) + 's\n' +
+      's minor=' + (DIS_PERIODS.minor * DIS_TICK_S) + 's loop=' + DIS_LOOP_S + 's phase=' + plan.phase + 's\n' +
       'next blink@' + disNext(plan, 'blink', elapsedNow) + 's fall@' + disNext(plan, 'fall', elapsedNow) +
       's late@' + disNext(plan, 'late', elapsedNow) + 's detune@' + disNext(plan, 'detune', elapsedNow) +
       's minor@' + disNext(plan, 'minor', elapsedNow) + 's\n' +
@@ -5071,10 +5149,15 @@ function makeInteractive(env) {
       dissonancePlan: dissonancePlan,
       disArmed: disArmed,
       disSecs: disSecs,
+      disLastFire: disLastFire,
       blinkStartAt: blinkStartAt,
       climaxStartAt: climaxStartAt,
       fallExtraAt: fallExtraAt,
       disPeriods: DIS_PERIODS,
+      disCounts: DIS_COUNTS,
+      disBeats: DIS_BEATS,
+      disLoop: DIS_LOOP_S,
+      auroraBandAt: auroraBandAt,
       clapAnalyze: clapAnalyze,
       padEnvAt: padEnvAt,
       padFilterAt: padFilterAt,
@@ -5083,7 +5166,10 @@ function makeInteractive(env) {
         return {
           sensorLive: sensor.live, sensorDemo: sensor.demo,
           audioLive: audio.live, engagement: engagement,
-          finaleOn: finaleOn, bustle: bustle, waves: waves.length
+          finaleOn: finaleOn, bustle: bustle, waves: waves.length,
+          armLateUntil: armLateUntil, armDetuneUntil: armDetuneUntil,
+          armMinorUntil: armMinorUntil, curElapsed: curElapsed,
+          planPhase: curPlan ? curPlan.phase : -1
         };
       }
     };
@@ -5198,7 +5284,11 @@ function makeInteractive(env) {
   /* ---------- インタラクティブ時間枠 (絶対時刻の純粋関数) ----------
    * 毎日 SLOT_STARTS の時刻から SLOT_LEN_MS の間だけ有効。
    * 開始・終了はサーバ時刻とローカル日付だけから一意に決まる。 */
-  var SLOT_STARTS = [[11, 35], [12, 5], [13, 5], [14, 5], [15, 5], [16, 5], [17, 5], [18, 5], [19, 5]];   // [時, 分] 変更はここ (公称時刻, 1 日 9 枠)
+  // 1 日 18 枠: 11:35 から 25 分間隔 (11:35, 12:00, 12:25, ..., 18:40)。
+  // 展示時間 11:30〜19:30 の内側に全枠が収まる等間隔パターン。
+  var SLOT_STARTS = [[11, 35], [12, 0], [12, 25], [12, 50], [13, 15], [13, 40],
+                     [14, 5], [14, 30], [14, 55], [15, 20], [15, 45], [16, 10],
+                     [16, 35], [17, 0], [17, 25], [17, 50], [18, 15], [18, 40]];   // [時, 分] 変更はここ (公称時刻, 1 日 18 枠)
   var SLOT_LEN_MS = 600000;                        // 10 分 (公称)
   var IFADE_MS = 2000;                             // 展示との切替フェード
   var INTER_FORCE_MS = SLOT_LEN_MS + IFADE_MS;     // インタラクティブ強制開始の長さ (公称枠 + フェード)。過ぎると自動復帰
@@ -5236,7 +5326,7 @@ function makeInteractive(env) {
     }
     return { active: false, index: -1, start: 0, end: 0, nominal: 0, elapsed: 0 };
   }
-  // debug 用: その日のタイムライン (展示サイクルと 9 枠の関係)
+  // debug 用: その日のタイムライン (展示サイクルと 18 枠の関係)
   function dayTimeline(t) {
     var d = new Date(t);
     var dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();

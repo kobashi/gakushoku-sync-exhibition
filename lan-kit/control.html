@@ -78,7 +78,7 @@
     <div class="grid2">
       <button class="on" data-cmd="inter.on">強制開始<small>枠の外でもすぐ開始</small></button>
       <button class="off" data-cmd="inter.off">強制終了<small>この枠の間は再開しない</small></button>
-      <button class="auto" data-cmd="inter.auto">自動に戻す<small>1日9枠の予定どおり</small></button>
+      <button class="auto" data-cmd="inter.auto">自動に戻す<small>1日18枠の予定どおり</small></button>
     </div>
     <div class="note" style="margin-top:10px">強制開始は約10分で自動的に通常運用に戻ります。強制終了はその枠の間だけ効き、次の枠からは通常どおりです。</div>
   </section>
@@ -150,7 +150,7 @@ function render() {
   } else if (io.mode === 'off') {
     lines.push('インタラクティブ： <b>強制終了</b> <span class="dim">' + fmtTime(io.anchor) + ' に指示。この枠の間は再開しません</span>');
   } else {
-    lines.push('インタラクティブ： <b>自動</b> <span class="dim">1日9枠の予定どおり</span>');
+    lines.push('インタラクティブ： <b>自動</b> <span class="dim">1日18枠の予定どおり</span>');
   }
   lines.push('<span class="dim">サーバ時刻 ' + fmtTime(state.now) +
     ' ／ 登録メッセージ ' + state.messages.length + ' 件</span>');
