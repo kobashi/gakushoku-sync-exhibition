@@ -1188,7 +1188,7 @@ function makeEditionA(env) {
       ctx.arc(cx + Math.sin(ta) * cr * 0.82, cy - Math.cos(ta) * cr * 0.82, tick % 3 === 0 ? 2 : 1.2, 0, Math.PI * 2);
       ctx.fill();
     }
-    var dd = new Date(t);
+    var dd = new Date(env.absNow ? env.absNow() : t);
     var ha = ((dd.getHours() % 12) + dd.getMinutes() / 60) / 12 * Math.PI * 2;
     var ma = (dd.getMinutes() + dd.getSeconds() / 60) / 60 * Math.PI * 2;
     ctx.strokeStyle = '#22222a'; ctx.lineWidth = 3.5;
@@ -3205,7 +3205,7 @@ function makeEditionB(env) {
       ctx.moveTo(cx - 6, H * 0.257); ctx.lineTo(cx + 6, H * 0.257);
       ctx.stroke();
       // 時計 (サーバ時刻をそのまま指す)
-      var dd = new Date(t);
+      var dd = new Date(env.absNow ? env.absNow() : t);
       var cr = zw * 0.037, cy2 = H * 0.455;
       ctx.fillStyle = '#efece0';
       ctx.beginPath(); ctx.arc(cx, cy2, cr, 0, Math.PI * 2); ctx.fill();
@@ -5186,6 +5186,7 @@ function makeInteractive(env) {
       gl: document.getElementById(gId),
       dbg: document.getElementById(dId),
       nowMs: function () { return localTime(ed, serverNow()); },
+      absNow: serverNow,
       isVisible: function () { return ed === 'A' ? visA : visB; },
       clockOffset: function () { return clockOffset; },
       lastRtt: function () { return lastRtt; }
