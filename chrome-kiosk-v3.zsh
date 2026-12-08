@@ -34,5 +34,6 @@ open -a "Google Chrome" --args \
     --profile-directory="Default" \
     --autoplay-policy=no-user-gesture-required \
     --use-fake-ui-for-media-stream \
+    --unsafely-treat-insecure-origin-as-secure="http://192.168.211.4:8000" \
     --disable-features=PreloadMediaEngagementData,MediaEngagementBypassAutoplayPolicies \
     "$URL"
