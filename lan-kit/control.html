@@ -40,12 +40,20 @@
   .empty { color: #9db4cc; font-size: 13px; margin-top: 10px; }
   .note { color: #9db4cc; font-size: 12.5px; line-height: 1.7; }
   .err { color: #ff9d9d; font-size: 13px; min-height: 1.2em; margin-top: 8px; }
+  #titleTap { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .faces { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
+  .faces input { min-width: 0; border: 1px solid #33507c; border-radius: 10px;
+    background: #0b1626; color: #fff; padding: 10px 0; font-size: 19px; text-align: center; }
+  ul.hist { list-style: none; margin: 10px 0 0; padding: 0; }
+  ul.hist li { padding: 7px 10px; background: #0b1626; border: 1px solid #22385a;
+    border-radius: 8px; margin-bottom: 6px; font-size: 15px; letter-spacing: .12em; }
+  ul.hist li span { color: #9db4cc; font-size: 12.5px; letter-spacing: 0; margin-right: 10px; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。</div>
+  <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v1.2.0</span></div>
 
   <section>
     <h2>現在の状態</h2>
@@ -93,6 +101,31 @@
     <div class="empty" id="msgEmpty">登録が無い間は、組み込みメッセージ（Merry Christmas／学食の飾り棚／こばしゼミ）が表示されます。</div>
     <div class="note" style="margin-top:8px">登録したメッセージは 20 秒ごとに順に表示されます（最大30件・1件60文字まで）。サーバを再起動しても残ります。</div>
     <div class="err" id="err"></div>
+  </section>
+
+  <section id="diceSection" style="display:none">
+    <h2>隠し機能：ダイス</h2>
+    <div class="status" id="diceStatus" style="margin-bottom:10px">読み込み中…</div>
+    <div class="grid2">
+      <button class="on" id="diceOnBtn">有効にする<small>1〜5台目に文字、6台目に履歴</small></button>
+      <button id="diceRollBtn">ダイスを振る<small>回転演出のあと全台一斉に確定</small></button>
+      <button class="off" id="diceOffBtn">無効にする<small>通常表示に戻る</small></button>
+    </div>
+    <div class="rowlabel">文字セット（6面・各1文字）</div>
+    <div class="faces" id="diceFaces">
+      <input type="text" maxlength="4" autocomplete="off">
+      <input type="text" maxlength="4" autocomplete="off">
+      <input type="text" maxlength="4" autocomplete="off">
+      <input type="text" maxlength="4" autocomplete="off">
+      <input type="text" maxlength="4" autocomplete="off">
+      <input type="text" maxlength="4" autocomplete="off">
+    </div>
+    <button class="auto" id="diceFacesBtn" style="width:100%">文字セットを保存</button>
+    <div class="rowlabel">履歴（新しい順）</div>
+    <ul class="hist" id="diceHist"></ul>
+    <div class="empty" id="diceHistEmpty">まだ出目がありません。</div>
+    <div class="note" style="margin-top:8px">出目はサーバが決めるので全台で必ず一致します。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。</div>
+    <div class="err" id="diceErr"></div>
   </section>
 </div>
 
@@ -152,9 +185,17 @@ function render() {
   } else {
     lines.push('インタラクティブ： <b>自動</b> <span class="dim">1日18枠の予定どおり</span>');
   }
+  var dc = state.dice;
+  if (dc && dc.mode === 'on') {
+    var cur = (dc.result || []).map(function (i) { return dc.faces[i]; }).join('');
+    lines.push('ダイス： <b>有効</b> <span class="dim">現在の出目「' + cur + '」</span>');
+  } else {
+    lines.push('ダイス： <b>無効</b>');
+  }
   lines.push('<span class="dim">サーバ時刻 ' + fmtTime(state.now) +
     ' ／ 登録メッセージ ' + state.messages.length + ' 件</span>');
   el.innerHTML = lines.join('<br>');
+  renderDice();
 
   var list = document.getElementById('msgList');
   list.innerHTML = '';
@@ -179,8 +220,8 @@ function refresh() {
     .catch(function () { /* 次のポーリングで再試行 */ });
 }
 
-function send(payload) {
-  var err = document.getElementById('err');
+function send(payload, errId) {
+  var err = document.getElementById(errId || 'err');
   err.textContent = '';
   fetch('/control', {
     method: 'POST',
@@ -216,6 +257,86 @@ document.getElementById('msgForm').addEventListener('submit', function (ev) {
   if (!text) return;
   send({ cmd: 'msg.add', text: text });
   input.value = '';
+});
+
+/* ---------- 隠し機能 (ダイス) ----------
+ * 開き方: タイトル (またはバージョン表示) を短時間に 5 回タップする。
+ * 開いた状態はそのタブのセッションの間 (sessionStorage) 維持される。 */
+var diceUnlocked = false;
+try { diceUnlocked = sessionStorage.getItem('diceUnlocked') === '1'; } catch (e) { /* そのまま */ }
+var tapTimes = [];
+function noteTap() {
+  var now = Date.now();
+  tapTimes = tapTimes.filter(function (t) { return now - t <= 2500; });
+  tapTimes.push(now);
+  if (tapTimes.length >= 5) {
+    tapTimes = [];
+    diceUnlocked = true;
+    try { sessionStorage.setItem('diceUnlocked', '1'); } catch (e) { /* そのまま */ }
+    applyDiceVisibility();
+  }
+}
+document.getElementById('titleTap').addEventListener('click', noteTap);
+document.getElementById('verTag').addEventListener('click', noteTap);
+function applyDiceVisibility() {
+  document.getElementById('diceSection').style.display = diceUnlocked ? 'block' : 'none';
+}
+applyDiceVisibility();
+
+function renderDice() {
+  if (!diceUnlocked || !state || !state.dice) return;
+  var dc = state.dice;
+  var st = document.getElementById('diceStatus');
+  if (dc.mode === 'on') {
+    var cur = (dc.result || []).map(function (i) { return dc.faces[i]; }).join('');
+    st.innerHTML = '状態： <b>有効</b> <span class="dim">現在の出目「' + cur + '」（' +
+      fmtTime(dc.anchor + 3600) + ' に全台確定）</span>';
+  } else {
+    st.innerHTML = '状態： <b>無効</b> <span class="dim">通常表示です</span>';
+  }
+  document.getElementById('diceRollBtn').disabled = dc.mode !== 'on';
+  // 文字セット入力: 編集中 (フォーカス中) はポーリングで上書きしない
+  var inputs = document.querySelectorAll('#diceFaces input');
+  var editing = false;
+  inputs.forEach(function (inp) { if (document.activeElement === inp) editing = true; });
+  if (!editing) {
+    inputs.forEach(function (inp, i) { inp.value = dc.faces[i] || ''; });
+  }
+  var hist = document.getElementById('diceHist');
+  hist.innerHTML = '';
+  (dc.history || []).forEach(function (h) {
+    var li = document.createElement('li');
+    var span = document.createElement('span');
+    span.textContent = fmtTime(h.at);
+    li.appendChild(span);
+    li.appendChild(document.createTextNode(h.text.split('').join(' ')));
+    hist.appendChild(li);
+  });
+  document.getElementById('diceHistEmpty').style.display =
+    (dc.history && dc.history.length) ? 'none' : 'block';
+}
+
+document.getElementById('diceOnBtn').addEventListener('click', function () {
+  send({ cmd: 'dice.on' }, 'diceErr');
+});
+document.getElementById('diceOffBtn').addEventListener('click', function () {
+  send({ cmd: 'dice.off' }, 'diceErr');
+});
+document.getElementById('diceRollBtn').addEventListener('click', function () {
+  send({ cmd: 'dice.roll' }, 'diceErr');
+});
+document.getElementById('diceFacesBtn').addEventListener('click', function () {
+  var err = document.getElementById('diceErr');
+  var inputs = document.querySelectorAll('#diceFaces input');
+  var faces = [];
+  var ok = true;
+  inputs.forEach(function (inp) {
+    var v = inp.value.replace(/^\s+|\s+$/g, '');
+    if (Array.from(v).length !== 1) ok = false;
+    faces.push(v);
+  });
+  if (!ok) { err.textContent = '文字セットは各マスに 1 文字ずつ入れてください'; return; }
+  send({ cmd: 'dice.faces', faces: faces }, 'diceErr');
 });
 
 refresh();

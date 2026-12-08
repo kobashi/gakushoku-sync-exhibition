@@ -17,6 +17,10 @@
     ごとに取得し、サーバ時刻のアンカーから表示を再構成する)。
     上書き状態はメモリ上のみ (再起動で自動運用に戻る)。
     登録メッセージだけは messages.json に永続化する。
+  - パネルの隠し機能として「ダイスのお遊び」も受け付ける
+    (dice.on / dice.off / dice.roll / dice.faces)。出目はこの
+    サーバが決めて /state で配るので全台で必ず一致する。
+    文字セットと出目の履歴は dice.json に永続化する。
     LAN 内利用前提で認証は付けていない (README 参照)。
 
 使い方 (左端の iMac で):
@@ -33,6 +37,7 @@ from __future__ import print_function
 
 import json
 import os
+import random
 import sys
 import threading
 import time
@@ -94,11 +99,16 @@ def _clamp01(v):
 #     prev は切替直後のクロスフェード (約4秒) のためだけに使う。
 #   inter:   {"mode": "auto"|"on"|"off", "anchor": サーバ時刻 ms, "seq": 連番}
 #     "off" は anchor を含むスケジュール枠だけを抑止する (クライアント側で判定)。
+#   dice:    {"mode": "off"|"on", "anchor": 最後に振ったサーバ時刻 ms,
+#             "result": [出目の面インデックス x5] | None, "seq": 連番}
+#     出目はサーバが決める。クライアントは anchor から回転演出を
+#     再構成し、anchor + 2.5 秒で result に一斉に止まる。
 CTL_LOCK = threading.Lock()
 CTL = {
     "exhibit": {"mode": "auto", "edition": None, "scene": None,
                 "anchor": 0, "prev": None, "seq": 0},
     "inter": {"mode": "auto", "anchor": 0, "seq": 0},
+    "dice": {"mode": "off", "anchor": 0, "result": None, "seq": 0},
 }
 
 # ---------- 表示メッセージ (messages.json に永続化) ----------
@@ -135,14 +145,75 @@ def _msg_load():
         MSGS = {"nextId": 1, "items": []}
 
 
+# ---------- ダイス (隠し機能。dice.json に永続化) ----------
+# 文字セット (faces: 6 面ぶんの 1 文字) と、出目の履歴を保持する。
+# デフォルトは難しい方の漢数字 (大字) 壱・弐・参・肆・伍・陸。
+DICE_FILE = os.path.join(HERE, "dice.json")
+DICE_DEFAULT_FACES = [u"壱", u"弐", u"参", u"肆", u"伍", u"陸"]
+DICE_HISTORY_MAX = 50     # サーバ側に保持する履歴の上限
+DICE_HISTORY_SEND = 10    # /state で配る履歴 (6台目の表示用)
+DICE_LOCK = threading.Lock()
+DICE = {"faces": list(DICE_DEFAULT_FACES), "history": []}  # history: 新しい順
+_RNG = random.SystemRandom()
+
+
+def _dice_save():
+    tmp = DICE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(json.dumps(DICE, ensure_ascii=False))
+    os.rename(tmp, DICE_FILE)
+
+
+def _dice_load():
+    global DICE
+    try:
+        with open(DICE_FILE, "rb") as f:
+            data = json.loads(f.read().decode("utf-8"))
+        faces = data.get("faces")
+        if not (isinstance(faces, list) and len(faces) == 6 and
+                all(isinstance(x, str_types) and len(x) == 1 for x in faces)):
+            faces = list(DICE_DEFAULT_FACES)
+        history = []
+        for h in data.get("history", []):
+            at = h.get("at")
+            text = h.get("text")
+            idx = h.get("idx")
+            if isinstance(at, int) and isinstance(text, str_types) and \
+                    isinstance(idx, list) and len(idx) == 5 and \
+                    all(isinstance(i, int) and 0 <= i <= 5 for i in idx):
+                history.append({"at": at, "idx": list(idx), "text": text})
+        DICE = {"faces": list(faces), "history": history[:DICE_HISTORY_MAX]}
+    except Exception:
+        DICE = {"faces": list(DICE_DEFAULT_FACES), "history": []}
+
+
+def _dice_roll(now):
+    """出目を決めて CTL と履歴を更新する (CTL_LOCK / DICE_LOCK 取得済み前提)。
+    dice.on の初回表示も「1 回振る」として扱い、履歴に残す。"""
+    result = [_RNG.randint(0, 5) for _ in range(5)]
+    text = u"".join(DICE["faces"][i] for i in result)
+    DICE["history"].insert(0, {"at": now, "idx": list(result), "text": text})
+    del DICE["history"][DICE_HISTORY_MAX:]
+    _dice_save()
+    d = CTL["dice"]
+    CTL["dice"] = {"mode": "on", "anchor": now, "result": list(result),
+                   "seq": d["seq"] + 1}
+
+
 def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
         exhibit = dict(CTL["exhibit"])
         inter = dict(CTL["inter"])
+        dice = dict(CTL["dice"])
     with MSG_LOCK:
         msgs = [dict(m) for m in MSGS["items"]]
-    return {"now": now, "exhibit": exhibit, "inter": inter, "messages": msgs}
+    with DICE_LOCK:
+        dice["faces"] = list(DICE["faces"])
+        dice["history"] = [{"at": h["at"], "text": h["text"]}
+                            for h in DICE["history"][:DICE_HISTORY_SEND]]
+    return {"now": now, "exhibit": exhibit, "inter": inter,
+            "messages": msgs, "dice": dice}
 
 
 def ctl_command(data):
@@ -202,6 +273,27 @@ def ctl_command(data):
             if len(MSGS["items"]) == before:
                 raise ValueError("no such id")
             _msg_save()
+    elif cmd in ("dice.on", "dice.roll"):
+        with CTL_LOCK:
+            with DICE_LOCK:
+                if cmd == "dice.roll" and CTL["dice"]["mode"] != "on":
+                    raise ValueError("dice is off")
+                _dice_roll(now)
+    elif cmd == "dice.off":
+        with CTL_LOCK:
+            d = CTL["dice"]
+            CTL["dice"] = {"mode": "off", "anchor": d["anchor"],
+                           "result": d["result"], "seq": d["seq"] + 1}
+    elif cmd == "dice.faces":
+        faces = data.get("faces")
+        if not isinstance(faces, list) or len(faces) != 6:
+            raise ValueError("need 6 faces")
+        for x in faces:
+            if not isinstance(x, str_types) or len(x) != 1:
+                raise ValueError("each face must be 1 character")
+        with DICE_LOCK:
+            DICE["faces"] = list(faces)
+            _dice_save()
     else:
         raise ValueError("unknown cmd")
     return ctl_snapshot()
@@ -378,6 +470,7 @@ if __name__ == "__main__":
     if not PY3:
         os.chdir(HERE)
     _msg_load()
+    _dice_load()
     _log("Serving %s on port %d (python %s)" % (HERE, PORT, sys.version.split()[0]))
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True

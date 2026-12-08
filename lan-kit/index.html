@@ -33,6 +33,7 @@
 <div class="layer" id="layerA"><canvas class="main" id="cA"></canvas><canvas class="gl" id="glA" width="480" height="270"></canvas><div class="edbg" id="dbgA"></div></div>
 <div class="layer" id="layerB"><canvas class="main" id="cB"></canvas><canvas class="gl" id="glB" width="480" height="270"></canvas><div class="edbg" id="dbgB"></div></div>
 <div class="layer" id="layerI" style="display:none"><canvas class="main" id="cI"></canvas><div class="edbg" id="dbgI"></div><div id="liveTag">インタラクティブ中 — カメラ・マイク使用中（記録はしません）</div></div>
+<div class="layer" id="layerD" style="display:none"><canvas class="main" id="cD"></canvas></div>
 <div id="debug"></div>
 <script>
 
@@ -5196,6 +5197,15 @@ function makeInteractive(env) {
  *    B 270 秒) で自動的に失効し、インタラクティブの強制開始も
  *    約 10 分で自動復帰する (いずれも anchor からの決定的な計算
  *    なので、ポーリングのタイミングによらず全台同時に復帰する)。
+ *  - 隠し機能 (ダイス): パネルから有効にされると最前面レイヤー
+ *    (layerD) に、1〜5台目は大きな 1 文字、6台目は出目の履歴を
+ *    表示する。出目はサーバが決めて /state で配る。確定演出は
+ *    スロットマシン式で、anchor から 1 台目 +1.6 秒、以降 +0.5 秒
+ *    ずつ端から順に止まる (全台確定は +3.6 秒)。各台が止まる瞬間
+ *    にはその台から確定音 (短いベル単音) が鳴り、全台確定時には
+ *    短い和音が鳴る。6 台目の履歴には全台確定した時点で結果が
+ *    追加される。/state が古い間は表示しない (通常表示に
+ *    フォールバックする)。
  * ================================================================ */
 (function () {
   'use strict';
@@ -5279,6 +5289,269 @@ function makeInteractive(env) {
       if (ctl.messages[i] && ctl.messages[i].text) out.push(ctl.messages[i].text);
     }
     return out.length ? out : null;
+  }
+
+  /* ---------- 隠し機能 (ダイス) ----------
+   * 自分の台番号 (マスタ用)。各版ファクトリと同じ ?panel= を読む。
+   * パネル指定が無い (全画面プレビュー) 間はダイスを表示しない。 */
+  var panelParamM = parseInt(params.get('panel') || '0', 10);
+  var isPanelM = panelParamM >= 1 && panelParamM <= 6;
+  var panelM = isPanelM ? panelParamM - 1 : -1;   // 内部は 0 始まり
+  // 確定演出: スロットマシン式に 1 台目から順に止まる。
+  // 台 p (0 始まり) の停止は anchor + STOP_FIRST_MS + p * STOP_STEP_MS、
+  // 全台確定は anchor + ALL_SETTLE_MS。すべて anchor からの決定的な
+  // オフセットなので、全台で同じ瞬間に止まる。
+  var STOP_FIRST_MS = 1600;
+  var STOP_STEP_MS = 500;
+  var ALL_SETTLE_MS = STOP_FIRST_MS + 4 * STOP_STEP_MS;   // 3600
+  function diceStopAt(dc, p) { return dc.anchor + STOP_FIRST_MS + p * STOP_STEP_MS; }
+
+  // ダイス状態。/state が 3 秒を超えて古い・サーバが未対応の間は null
+  // (= ダイスを表示せず通常表示にフォールバックする)。
+  function diceCtl() {
+    if (!ctlLive() || !ctl.dice) return null;
+    return ctl.dice;
+  }
+  function diceActive(dc) { return !!(dc && dc.mode === 'on' && isPanelM); }
+
+  // 決定的ハッシュ (0..1)。回転中の出目候補をサーバ時刻から再構成する。
+  function dhash(n) {
+    var x = Math.imul(n | 0, 2654435761);
+    x ^= x >>> 15;
+    x = Math.imul(x, 2246822519);
+    x ^= x >>> 13;
+    return (x >>> 0) / 4294967296;
+  }
+
+  // 台 p が時刻 t に表示すべき面インデックス (1〜5台目用)。
+  // 自分の停止時刻を過ぎたらサーバ配信の result に固定され、それまでは
+  // anchor からの経過で決まる候補が回り続ける (停止直前は切り替え
+  // 間隔を広げて減速感を出す)。純粋関数なので、同じ台・同じ時刻では
+  // 必ず同じ値になる。
+  function diceGlyphIndex(dc, p, t) {
+    if (!dc.result) return -1;
+    var e = t - dc.anchor;
+    var stopE = STOP_FIRST_MS + p * STOP_STEP_MS;
+    if (e >= stopE) return dc.result[p];
+    if (e < 0) e = 0;
+    var iv = e < stopE - 700 ? 80 : 170;
+    var b = Math.floor(e / iv);
+    var idx = Math.floor(dhash(dc.seq * 7919 + p * 104729 + b * 131) * 6);
+    return idx > 5 ? 5 : idx;
+  }
+
+  // 6台目に表示する履歴 (全台確定済みのものだけ)。新しい順。
+  function diceHistoryShown(dc, t) {
+    var out = [];
+    var hist = dc.history || [];
+    for (var i = 0; i < hist.length; i++) {
+      if (hist[i] && hist[i].at + ALL_SETTLE_MS <= t) out.push(hist[i]);
+    }
+    return out.slice(0, 10);
+  }
+
+  /* ---------- ダイスの確定音 (WebAudio 合成、控えめな音量) ----------
+   * 各台が自分の止まる瞬間に、その台のスピーカーから短いベルの単音を
+   * 鳴らす (台ごとに音程が上がっていく)。全台確定の瞬間には全台で
+   * 短い和音が鳴る。発音は「停止時刻を跨いだフレーム」で 1 回だけ
+   * 行い、跨いでから時間が経ちすぎている場合 (後から開いた台など)
+   * は鳴らさない。AudioContext が無い環境では何もしない。 */
+  var DICE_NOTE_FREQS = [523.25, 587.33, 659.25, 783.99, 880.00];  // 台1〜5: ドレミソラ
+  var DICE_CHORD_FREQS = [523.25, 659.25, 783.99];
+  var diceAudio = { ctx: null, master: null, tried: false };
+  function diceAudioEnsure() {
+    if (diceAudio.ctx || diceAudio.tried) return diceAudio.ctx;
+    diceAudio.tried = true;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      diceAudio.ctx = new AC();
+      diceAudio.master = diceAudio.ctx.createGain();
+      diceAudio.master.gain.value = 0.30;
+      diceAudio.master.connect(diceAudio.ctx.destination);
+    } catch (err) { diceAudio.ctx = null; }
+    return diceAudio.ctx;
+  }
+  // 短いベル単音 (基音 + 非整数倍音)。tick=true で「カチッ」という
+  // 短い高音のアタックを重ねる。
+  function diceTone(freq, vol, decay, tick) {
+    var ctx = diceAudioEnsure();
+    if (!ctx) return;
+    if (ctx.state === 'suspended' && ctx.resume) { try { ctx.resume(); } catch (err) { /* 無視 */ } }
+    var t0 = ctx.currentTime;
+    var parts = [[1, 1.0, decay], [2.76, 0.32, decay * 0.5], [5.40, 0.10, decay * 0.25]];
+    for (var i = 0; i < parts.length; i++) {
+      var o = ctx.createOscillator();
+      var g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq * parts[i][0];
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol * parts[i][1]), t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + parts[i][2]);
+      o.connect(g); g.connect(diceAudio.master);
+      o.start(t0); o.stop(t0 + parts[i][2] + 0.1);
+    }
+    if (tick) {
+      var o2 = ctx.createOscillator();
+      var g2 = ctx.createGain();
+      o2.type = 'sine';
+      o2.frequency.value = 1900;
+      g2.gain.setValueAtTime(0.0001, t0);
+      g2.gain.exponentialRampToValueAtTime(0.10, t0 + 0.004);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.045);
+      o2.connect(g2); g2.connect(diceAudio.master);
+      o2.start(t0); o2.stop(t0 + 0.1);
+    }
+  }
+  function diceChord() {
+    for (var i = 0; i < DICE_CHORD_FREQS.length; i++) {
+      diceTone(DICE_CHORD_FREQS[i], 0.26, 1.4, false);
+    }
+  }
+  var diceSnd = { seq: -1, stopFired: false, chordFired: false };
+  function diceSounds(t, dc) {
+    if (!dc || dc.mode !== 'on' || !dc.result) return;
+    if (diceSnd.seq !== dc.seq) {
+      diceSnd = { seq: dc.seq, stopFired: false, chordFired: false };
+    }
+    var e = t - dc.anchor;
+    if (panelM >= 0 && panelM <= 4 && !diceSnd.stopFired) {
+      var stopE = STOP_FIRST_MS + panelM * STOP_STEP_MS;
+      if (e >= stopE) {
+        diceSnd.stopFired = true;
+        if (e - stopE < 1500) diceTone(DICE_NOTE_FREQS[panelM], 0.5, 0.55, true);
+      }
+    }
+    if (!diceSnd.chordFired && e >= ALL_SETTLE_MS) {
+      diceSnd.chordFired = true;
+      if (e - ALL_SETTLE_MS < 1500) diceChord();
+    }
+  }
+
+  var layerD = document.getElementById('layerD');
+  var cD = document.getElementById('cD');
+  var ctxD = cD.getContext('2d');
+
+  function fmtClock(ms) {
+    var d = new Date(ms);
+    var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+  }
+
+  function drawDice(t, dc) {
+    var W = window.innerWidth, H = window.innerHeight;
+    if (cD.width !== W || cD.height !== H) { cD.width = W; cD.height = H; }
+    var g = ctxD.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0a1424');
+    g.addColorStop(1, '#16283f');
+    ctxD.fillStyle = g;
+    ctxD.fillRect(0, 0, W, H);
+    var e = t - dc.anchor;
+    var rolling = !!dc.result && e < ALL_SETTLE_MS;      // 全台ぶんの回転中か
+    var stopE = STOP_FIRST_MS + panelM * STOP_STEP_MS;   // 自分の停止時刻 (経過)
+    var myRolling = !!dc.result && e < stopE;            // 自分がまだ回っているか
+    ctxD.textAlign = 'center';
+    ctxD.textBaseline = 'middle';
+    if (panelM <= 4) {
+      var idx = diceGlyphIndex(dc, panelM, t);
+      var glyph = idx >= 0 ? dc.faces[idx] : '？';
+      var size = Math.min(W, H) * 0.58;
+      var rot = 0, scale = 1;
+      if (myRolling) {
+        var b2 = Math.floor(Math.max(0, e) / (e < stopE - 700 ? 80 : 170));
+        rot = (dhash(dc.seq * 31337 + panelM * 577 + b2 * 71) - 0.5) * 0.35;
+        scale = 0.92 + 0.16 * dhash(dc.seq * 5557 + panelM * 911 + b2 * 37);
+      } else if (dc.result) {
+        var s = e - stopE;
+        scale = 1 + 0.15 * Math.exp(-s / 110);
+      }
+      ctxD.save();
+      ctxD.translate(W / 2, H / 2);
+      ctxD.rotate(rot);
+      ctxD.scale(scale, scale);
+      ctxD.font = 'bold ' + size + 'px "Hiragino Mincho ProN", "Hiragino Mincho Pro", "YuMincho", "Yu Mincho", serif';
+      ctxD.shadowColor = 'rgba(255, 217, 77, 0.55)';
+      ctxD.shadowBlur = 42;
+      ctxD.fillStyle = '#f7efdb';
+      ctxD.fillText(glyph, 0, size * 0.04);
+      ctxD.restore();
+      // 自分が止まった直後の金のリング (時刻の純粋関数)
+      if (dc.result && e >= stopE && e < stopE + 450) {
+        var rp = (e - stopE) / 450;
+        ctxD.save();
+        ctxD.globalAlpha = 0.65 * (1 - rp);
+        ctxD.strokeStyle = '#ffd94d';
+        ctxD.lineWidth = 3;
+        ctxD.beginPath();
+        ctxD.arc(W / 2, H / 2, size * (0.42 + 0.30 * rp), 0, Math.PI * 2);
+        ctxD.stroke();
+        ctxD.restore();
+      }
+      ctxD.save();
+      ctxD.fillStyle = 'rgba(200, 216, 238, 0.6)';
+      ctxD.font = Math.round(H * 0.032) + 'px sans-serif';
+      ctxD.fillText(myRolling ? 'ころころ…' : (panelM + 1) + ' 台目', W / 2, H - H * 0.055);
+      ctxD.restore();
+      return;
+    }
+    // 6台目: 履歴
+    ctxD.save();
+    ctxD.textAlign = 'left';
+    var padX = W * 0.07;
+    ctxD.fillStyle = '#ffd94d';
+    ctxD.font = 'bold ' + Math.round(H * 0.088) + 'px "Hiragino Mincho ProN", "YuMincho", serif';
+    ctxD.fillText('履 歴', padX, H * 0.115);
+    var shown = diceHistoryShown(dc, t);
+    var rowH = H * 0.080;
+    var y = H * 0.235;
+    ctxD.font = Math.round(H * 0.058) + 'px "Hiragino Mincho ProN", "YuMincho", serif';
+    if (rolling) {
+      var pulse = 0.55 + 0.35 * Math.sin(t / 180);
+      ctxD.save();
+      ctxD.globalAlpha = pulse;
+      ctxD.fillStyle = '#f7efdb';
+      ctxD.fillText('回転中…', padX, y);
+      ctxD.restore();
+      y += rowH;
+    }
+    for (var i = 0; i < shown.length && y < H * 0.96; i++) {
+      ctxD.fillStyle = i === 0 && !rolling ? '#ffe98a' : 'rgba(220, 230, 245, 0.72)';
+      ctxD.font = Math.round(H * 0.034) + 'px monospace';
+      ctxD.fillText(fmtClock(shown[i].at), padX, y);
+      ctxD.fillStyle = i === 0 && !rolling ? '#f7efdb' : 'rgba(240, 244, 250, 0.92)';
+      ctxD.font = Math.round(H * 0.058) + 'px "Hiragino Mincho ProN", "YuMincho", serif';
+      ctxD.fillText(shown[i].text.split('').join(' '), padX + W * 0.185, y);
+      y += rowH;
+    }
+    if (!rolling && !shown.length) {
+      ctxD.fillStyle = 'rgba(220, 230, 245, 0.6)';
+      ctxD.font = Math.round(H * 0.045) + 'px sans-serif';
+      ctxD.fillText('まだ出目がありません', padX, y);
+    }
+    ctxD.restore();
+  }
+
+  // debug / 検証用: 時刻 t におけるこの台のダイス表示状態
+  function diceView(t) {
+    var dc = diceCtl();
+    if (!diceActive(dc)) {
+      return { on: false, panel: panelM, isPanel: isPanelM };
+    }
+    var e = t - dc.anchor;
+    var idx = panelM <= 4 ? diceGlyphIndex(dc, panelM, t) : -1;
+    var myStopE = STOP_FIRST_MS + Math.max(0, panelM) * STOP_STEP_MS;
+    return {
+      on: true, panel: panelM,
+      // 1〜5台目は自分の停止時刻基準、6台目は全台確定基準
+      phase: (!!dc.result && e < (panelM <= 4 ? myStopE : ALL_SETTLE_MS)) ? 'spin' : 'settled',
+      glyphIndex: idx,
+      glyph: idx >= 0 ? dc.faces[idx] : null,
+      result: dc.result, faces: dc.faces, anchor: dc.anchor, seq: dc.seq,
+      stopAt: dc.result ? dc.anchor + myStopE : null,
+      allSettledAt: dc.result ? dc.anchor + ALL_SETTLE_MS : null,
+      snd: { seq: diceSnd.seq, stopFired: diceSnd.stopFired, chordFired: diceSnd.chordFired },
+      historyShown: diceHistoryShown(dc, t).map(function (h) { return h.text; })
+    };
   }
 
   /* ---------- インタラクティブ時間枠 (絶対時刻の純粋関数) ----------
@@ -5556,6 +5829,15 @@ function makeInteractive(env) {
     layerI.style.display = si.active ? 'block' : 'none';
     layerI.style.zIndex = '3';
     layerI.style.opacity = String(smoothK(iK));
+    // 隠し機能 (ダイス): 有効な間は最前面に出す
+    var dc = diceCtl();
+    var diceShow = diceActive(dc);
+    layerD.style.display = diceShow ? 'block' : 'none';
+    if (diceShow) {
+      layerD.style.zIndex = '4';
+      drawDice(t, dc);
+      diceSounds(t, dc);
+    }
     if (debug) {
       var loc = localTimeCtl(info.cur, t);
       var exD = exhibitEff(t), ioD = interCtl();
@@ -5568,7 +5850,8 @@ function makeInteractive(env) {
         'ctl=' + (ctlLive() ? 'live' : 'none') +
         ' exhibit=' + (exD ? (exD.mode === 'force' ? 'force:' + exD.edition + '/' + (exD.scene + 1) : 'auto') : '-') +
         ' inter=' + (ioD ? ioD.mode : '-') +
-        ' msgs=' + (ctlMessages() ? ctlMessages().length : 0) + '\n' +
+        ' msgs=' + (ctlMessages() ? ctlMessages().length : 0) +
+        ' dice=' + (diceActive(dc) ? 'on/' + diceView(t).phase : 'off') + '\n' +
         (si.active ? (si.forced ? 'mode=interactive FORCED'
                                  : 'mode=interactive slot=' + (si.index + 1) + ' left=' + Math.ceil((si.end - t) / 1000) + 's')
                    : 'mode=exhibition') +
@@ -5607,7 +5890,15 @@ function makeInteractive(env) {
       slotInfoEff: slotInfoEff,
       ctlMessages: ctlMessages,
       ctl: function () { return ctl; },
-      ctlLive: ctlLive
+      ctlLive: ctlLive,
+      diceView: diceView,
+      diceCtl: diceCtl,
+      diceGlyphIndex: diceGlyphIndex,
+      diceHistoryShown: diceHistoryShown,
+      diceStopAt: diceStopAt,
+      STOP_FIRST_MS: STOP_FIRST_MS,
+      STOP_STEP_MS: STOP_STEP_MS,
+      ALL_SETTLE_MS: ALL_SETTLE_MS
     };
   }
 
