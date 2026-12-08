@@ -42,8 +42,9 @@
   .err { color: #ff9d9d; font-size: 13px; min-height: 1.2em; margin-top: 8px; }
   #titleTap { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .faces { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
-  .faces input { min-width: 0; border: 1px solid #33507c; border-radius: 10px;
-    background: #0b1626; color: #fff; padding: 10px 0; font-size: 19px; text-align: center; }
+  .faces label { display: block; font-size: 11px; color: #9db4cc; text-align: center; }
+  .faces input { width: 100%; box-sizing: border-box; min-width: 0; border: 1px solid #33507c; border-radius: 10px;
+    background: #0b1626; color: #fff; padding: 10px 0; font-size: 19px; text-align: center; margin-top: 3px; }
   ul.hist { list-style: none; margin: 10px 0 0; padding: 0; }
   ul.hist li { padding: 7px 10px; background: #0b1626; border: 1px solid #22385a;
     border-radius: 8px; margin-bottom: 6px; font-size: 15px; letter-spacing: .12em; }
@@ -100,6 +101,7 @@
     <ul class="msgs" id="msgList"></ul>
     <div class="empty" id="msgEmpty">登録が無い間は、組み込みメッセージ（Merry Christmas／学食の飾り棚／こばしゼミ）が表示されます。</div>
     <div class="note" style="margin-top:8px">登録したメッセージは 20 秒ごとに順に表示されます（最大30件・1件60文字まで）。サーバを再起動しても残ります。</div>
+    <button class="off" id="msgResetBtn" style="width:100%; margin-top:10px">登録をすべてリセット<small>全件消去して組み込みメッセージに戻す</small></button>
     <div class="err" id="err"></div>
   </section>
 
@@ -111,20 +113,24 @@
       <button id="diceRollBtn">ダイスを振る<small>回転演出のあと全台一斉に確定</small></button>
       <button class="off" id="diceOffBtn">無効にする<small>通常表示に戻る</small></button>
     </div>
-    <div class="rowlabel">文字セット（6面・各1文字）</div>
+    <div class="rowlabel">文字セット（6面・各1文字、面ごとに設定できます）</div>
     <div class="faces" id="diceFaces">
-      <input type="text" maxlength="4" autocomplete="off">
-      <input type="text" maxlength="4" autocomplete="off">
-      <input type="text" maxlength="4" autocomplete="off">
-      <input type="text" maxlength="4" autocomplete="off">
-      <input type="text" maxlength="4" autocomplete="off">
-      <input type="text" maxlength="4" autocomplete="off">
+      <label>1の面<input type="text" maxlength="4" autocomplete="off"></label>
+      <label>2の面<input type="text" maxlength="4" autocomplete="off"></label>
+      <label>3の面<input type="text" maxlength="4" autocomplete="off"></label>
+      <label>4の面<input type="text" maxlength="4" autocomplete="off"></label>
+      <label>5の面<input type="text" maxlength="4" autocomplete="off"></label>
+      <label>6の面<input type="text" maxlength="4" autocomplete="off"></label>
     </div>
     <button class="auto" id="diceFacesBtn" style="width:100%">文字セットを保存</button>
+    <div class="grid2" style="grid-template-columns: 1fr 1fr; margin-top:8px">
+      <button class="off" id="diceResetBtn">文字セットを初期値に戻す<small>壱・弐・参・肆・伍・陸</small></button>
+      <button class="off" id="diceHistClearBtn">履歴をクリア<small>出目の履歴だけを消す</small></button>
+    </div>
     <div class="rowlabel">履歴（新しい順）</div>
     <ul class="hist" id="diceHist"></ul>
     <div class="empty" id="diceHistEmpty">まだ出目がありません。</div>
-    <div class="note" style="margin-top:8px">出目はサーバが決めるので全台で必ず一致します。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。</div>
+    <div class="note" style="margin-top:8px">出目はサーバが決めるので全台で必ず一致します。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。「文字セットを初期値に戻す」で面を初期値（壱・弐・参・肆・伍・陸）に戻せます。「履歴をクリア」は履歴だけを消し、文字セットは変わりません。</div>
     <div class="err" id="diceErr"></div>
   </section>
 </div>
@@ -212,6 +218,7 @@ function render() {
     list.appendChild(li);
   });
   document.getElementById('msgEmpty').style.display = state.messages.length ? 'none' : 'block';
+  document.getElementById('msgResetBtn').disabled = !state.messages.length;
 }
 
 function refresh() {
@@ -248,6 +255,12 @@ document.querySelectorAll('button[data-cmd]').forEach(function (btn) {
     }
     send(payload);
   });
+});
+
+document.getElementById('msgResetBtn').addEventListener('click', function () {
+  if (!state || !state.messages.length) return;
+  if (!window.confirm('登録メッセージをすべて消去しますか？\n消去すると組み込みメッセージ（Merry Christmas／学食の飾り棚／こばしゼミ）に戻ります。')) return;
+  send({ cmd: 'msg.reset' });
 });
 
 document.getElementById('msgForm').addEventListener('submit', function (ev) {
@@ -337,6 +350,14 @@ document.getElementById('diceFacesBtn').addEventListener('click', function () {
   });
   if (!ok) { err.textContent = '文字セットは各マスに 1 文字ずつ入れてください'; return; }
   send({ cmd: 'dice.faces', faces: faces }, 'diceErr');
+});
+document.getElementById('diceResetBtn').addEventListener('click', function () {
+  if (!window.confirm('文字セットを初期値（壱・弐・参・肆・伍・陸）に戻しますか？')) return;
+  send({ cmd: 'dice.reset' }, 'diceErr');
+});
+document.getElementById('diceHistClearBtn').addEventListener('click', function () {
+  if (!window.confirm('出目の履歴をすべて消去しますか？\n文字セットは変わりません。')) return;
+  send({ cmd: 'dice.history.clear' }, 'diceErr');
 });
 
 refresh();

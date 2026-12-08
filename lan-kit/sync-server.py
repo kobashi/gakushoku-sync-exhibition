@@ -16,9 +16,11 @@
     登録メッセージは /state で全台に配る (クライアントは約1秒
     ごとに取得し、サーバ時刻のアンカーから表示を再構成する)。
     上書き状態はメモリ上のみ (再起動で自動運用に戻る)。
-    登録メッセージだけは messages.json に永続化する。
+    登録メッセージだけは messages.json に永続化する
+    (msg.reset で全件消去して空のまま永続化できる)。
   - パネルの隠し機能として「ダイスのお遊び」も受け付ける
-    (dice.on / dice.off / dice.roll / dice.faces)。出目はこの
+    (dice.on / dice.off / dice.roll / dice.faces / dice.reset /
+    dice.history.clear)。出目はこの
     サーバが決めて /state で配るので全台で必ず一致する。
     文字セットと出目の履歴は dice.json に永続化する。
     LAN 内利用前提で認証は付けていない (README 参照)。
@@ -273,6 +275,13 @@ def ctl_command(data):
             if len(MSGS["items"]) == before:
                 raise ValueError("no such id")
             _msg_save()
+    elif cmd == "msg.reset":
+        # 登録を全件消去して空のまま永続化する (クライアントは登録が
+        # 空なら組み込みメッセージにフォールバックする)。
+        with MSG_LOCK:
+            MSGS["items"] = []
+            MSGS["nextId"] = 1
+            _msg_save()
     elif cmd in ("dice.on", "dice.roll"):
         with CTL_LOCK:
             with DICE_LOCK:
@@ -293,6 +302,17 @@ def ctl_command(data):
                 raise ValueError("each face must be 1 character")
         with DICE_LOCK:
             DICE["faces"] = list(faces)
+            _dice_save()
+    elif cmd == "dice.reset":
+        # 文字セットを初期値 (壱・弐・参・肆・伍・陸) に戻して永続化する。
+        # 履歴はそのまま (文字列は振った時点のものを保持している)。
+        with DICE_LOCK:
+            DICE["faces"] = list(DICE_DEFAULT_FACES)
+            _dice_save()
+    elif cmd == "dice.history.clear":
+        # 履歴だけを消す。文字セットは変えない。
+        with DICE_LOCK:
+            DICE["history"] = []
             _dice_save()
     else:
         raise ValueError("unknown cmd")
