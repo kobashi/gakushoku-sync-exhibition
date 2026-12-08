@@ -116,6 +116,12 @@ Chrome のキオスク表示とは別に動く（手順 2 の設定はそのま�
   読み直されるので、ファイルを置き換えるだけで反映される（各台の Chrome は
   開き直すこと）。一方 `sync-server.py` を差し替えたときは **サーバの再起動が
   必要**（`launchctl unload` → `load`、または install-server.sh の再実行）。
+- **Apple ID のモーダルダイアログ対策**: 同じ Apple ID に新しい Mac がサインインすると、
+  「現在 Apple ID は、新しい Mac の iMessage および FaceTime で使用されています」という
+  ダイアログが他の全デバイスに出て、全画面表示の上に残り続ける。これは通知センターの
+  通知ではないため、通知オフ設定では抑制できない。展示機では iMessage と FaceTime から
+  サインアウトしておくこと（メッセージ > 設定 > iMessage > サインアウト、FaceTime > サインアウト）。
+  展示機で Apple ID を使わないなら、システム環境設定 > Apple ID からもサインアウトすると万全。
 - サーバを止めるとき: `launchctl unload ~/Library/LaunchAgents/com.kobashi.syncexhibition.plist`
 - ログ: `~/Library/Logs/syncexhibition.log` / `~/Library/Logs/syncexhibition.err.log`
 
