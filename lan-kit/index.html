@@ -4263,16 +4263,49 @@ function makeInteractive(env) {
       if (isLast && played && armMinor) armMinor = false;
     }
   }
+  /* ---------- 環境音パッドの抑揚 (通低音の改善) ----------
+   * 一定音量で鳴らしっぱなしの低音は耳障りなため、音量と音色に
+   * 緩やかな抑揚を持たせる。抑揚の位相は絶対時刻 (サーバ時刻) の
+   * 純粋関数で決めるため 6 台で揃う。ざわめき (bustle) は位相では
+   * なく深さにだけ効かせる (位相は時刻で決めるのが約束)。
+   * - 呼吸: 90 秒周期で満ち引きし、周期の後半には休息 (ほぼ無音)
+   *   の区間を必ず入れる。低音が鳴り続ける状態を作らない。
+   * - 呼吸ごとの深さも 7 分周期で変え、毎回同じ満ち引きにしない。
+   * - ローパスも約 130 秒周期で緩やかに開閉する (位相は音量とずらす)。
+   * - 根音のデチューン複製 (約 +7 セント) とのうなりで音色も動く。
+   * - 枠の位相 (導入・余韻は控えめ) と和音進行で根音は移り変わる。
+   * - 音量の上限は PAD_MAX で明示的にキャップする。 */
+  var PAD_MAX = 0.032;        // パッド音量の上限 (master=0.55 の手前)
+  var PAD_SWELL_S = 90;       // 呼吸 (満ち引き) の周期 [秒]
+  var PAD_REST_FROM = 0.74;   // 周期のこの割合以降は休息 (ほぼ無音)
+  var PAD_DETUNE = 1.004;     // 根音のデチューン複製 (約 +7 セント)
+  function padEnvAt(tAbs, info, bustle01) {
+    var ph = phaseAt(info);
+    var phaseGain = [0.55, 0.80, 1.00, 1.00, 0.50][ph.idx];
+    var tS = tAbs / 1000;
+    var u = (tS % PAD_SWELL_S) / PAD_SWELL_S;
+    var s;
+    if (u < 0.20) s = smooth(u / 0.20);
+    else if (u < 0.55) s = 0.88 + 0.12 * Math.sin(Math.PI * (u - 0.20) / 0.35);
+    else if (u < PAD_REST_FROM) s = 0.88 * (1 - smooth((u - 0.55) / (PAD_REST_FROM - 0.55)));
+    else s = 0;
+    var depth = 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(2 * Math.PI * tS / 420 + 1.7));
+    var lively = 0.85 + 0.30 * clamp(bustle01 || 0, 0, 1);
+    var v = PAD_MAX * phaseGain * depth * s * lively;
+    return v < 0 ? 0 : (v > PAD_MAX ? PAD_MAX : v);
+  }
+  function padFilterAt(tAbs) {
+    return 470 + 250 * Math.sin(2 * Math.PI * (tAbs / 1000) / 130 + 0.8);
+  }
   function padStart() {
     if (!audio.ctx || audio.padOsc.length) return;
     try {
       var f = audio.ctx.createBiquadFilter();
-      f.type = 'lowpass'; f.frequency.value = 620;
+      f.type = 'lowpass'; f.frequency.value = padFilterAt(env.absNow());
       var g = audio.ctx.createGain();
-      g.gain.value = 0.0;
-      g.gain.linearRampToValueAtTime(0.035, audio.ctx.currentTime + 2.5);
+      g.gain.value = 0.0;   // 音量は毎フレーム padEnvAt が決める (ここでは上げない)
       f.connect(g); g.connect(audio.master);
-      var freqs = [130.81, 196.00];
+      var freqs = [130.81, 196.00, 130.81 * PAD_DETUNE];
       for (var i = 0; i < freqs.length; i++) {
         var o = audio.ctx.createOscillator();
         o.type = 'sine'; o.frequency.value = freqs[i];
@@ -4286,8 +4319,9 @@ function makeInteractive(env) {
   function padChord(rootFreq) {
     if (!audio.ctx || !audio.padOsc.length) return;
     var t = audio.ctx.currentTime;
-    audio.padOsc[0].frequency.linearRampToValueAtTime(rootFreq, t + 1.5);
-    audio.padOsc[1].frequency.linearRampToValueAtTime(rootFreq * 1.5, t + 1.5);
+    audio.padOsc[0].frequency.linearRampToValueAtTime(rootFreq, t + 4);
+    audio.padOsc[1].frequency.linearRampToValueAtTime(rootFreq * 1.5, t + 4);
+    if (audio.padOsc[2]) audio.padOsc[2].frequency.linearRampToValueAtTime(rootFreq * PAD_DETUNE, t + 4);
   }
   function padStop() {
     if (!audio.ctx) { audio.padOsc = []; return; }
@@ -4511,6 +4545,15 @@ function makeInteractive(env) {
       if (ci !== padChordIdx) {
         padChordIdx = ci;
         padChord([130.81, 174.61, 196.00, 220.00][ci]);
+      }
+    }
+
+    /* --- パッドの抑揚 (絶対時刻で決まる呼吸・休息・フィルタ開閉) --- */
+    if (audio.live && audio.ctx && audio.padGain) {
+      var tc2 = audio.ctx.currentTime;
+      audio.padGain.gain.setTargetAtTime(padEnvAt(t, info, bustle), tc2, 0.35);
+      if (audio.padFilter) {
+        audio.padFilter.frequency.setTargetAtTime(padFilterAt(t), tc2, 0.9);
       }
     }
 
@@ -4967,7 +5010,8 @@ function makeInteractive(env) {
       'sensor=' + (STUB ? 'stub' : (sensor.demo ? 'demo' : (sensor.live ? 'live' : 'off'))) +
       ' motion=' + sensor.motion.toFixed(2) + ' cx=' + sensor.cx.toFixed(2) + ' level=' + sensor.level.toFixed(2) + '\n' +
       'E=' + E.map(function (v) { return v.toFixed(2); }).join(',') + '\n' +
-      'audio=' + (audio.live ? 'on' : 'off') + ' claps=' + sensor.clapSeq +
+      'audio=' + (audio.live ? 'on' : 'off') + ' pad=' + padEnvAt(t, info, bustle).toFixed(3) +
+      ' claps=' + sensor.clapSeq +
       ' offset=' + Math.round(env.clockOffset()) + 'ms rtt=' + env.lastRtt() + 'ms\n' +
       'odd bulb#' + plan.oddBulb + ' white=' + plan.whiteCount + ' fall=' + plan.fallSteam +
       ' slow=' + (plan.slowDir > 0 ? 'L>R' : 'R>L') + ' (resident)\n' +
@@ -4999,6 +5043,9 @@ function makeInteractive(env) {
       fallExtraAt: fallExtraAt,
       disPeriods: DIS_PERIODS,
       clapAnalyze: clapAnalyze,
+      padEnvAt: padEnvAt,
+      padFilterAt: padFilterAt,
+      padMax: PAD_MAX,
       state: function () {
         return {
           sensorLive: sensor.live, sensorDemo: sensor.demo,
