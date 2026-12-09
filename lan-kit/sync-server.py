@@ -22,6 +22,7 @@
     (dice.on / dice.off / dice.roll / dice.faces / dice.reset /
     dice.history.clear)。出目はこの
     サーバが決めて /state で配るので全台で必ず一致する。
+    文字セットは台 (1〜5 台目) ごとに持ち、台別に設定できる。
     文字セットと出目の履歴は dice.json に永続化する。
     LAN 内利用前提で認証は付けていない (README 参照)。
 
@@ -148,15 +149,30 @@ def _msg_load():
 
 
 # ---------- ダイス (隠し機能。dice.json に永続化) ----------
-# 文字セット (faces: 6 面ぶんの 1 文字) と、出目の履歴を保持する。
+# 文字セットは台 (1〜5 台目) ごとに持ち、各台が自分の 6 面セット
+# (出目 1〜6 に対応する 1 文字ずつ) で表示する。履歴も保持する。
 # デフォルトは難しい方の漢数字 (大字) 壱・弐・参・肆・伍・陸。
+# 旧形式 (全台共通 1 セットの "faces") の dice.json があれば、
+# 読み込み時にそのセットを全台の初期値として移行する。
 DICE_FILE = os.path.join(HERE, "dice.json")
 DICE_DEFAULT_FACES = [u"壱", u"弐", u"参", u"肆", u"伍", u"陸"]
+DICE_PANELS = (1, 2, 3, 4, 5)   # 文字を持つ台 (6 台目は履歴表示専用)
 DICE_HISTORY_MAX = 50     # サーバ側に保持する履歴の上限
 DICE_HISTORY_SEND = 10    # /state で配る履歴 (6台目の表示用)
 DICE_LOCK = threading.Lock()
-DICE = {"faces": list(DICE_DEFAULT_FACES), "history": []}  # history: 新しい順
 _RNG = random.SystemRandom()
+
+
+def _default_panels():
+    return dict((p, list(DICE_DEFAULT_FACES)) for p in DICE_PANELS)
+
+
+def _valid_faces(faces):
+    return (isinstance(faces, list) and len(faces) == 6 and
+            all(isinstance(x, str_types) and len(x) == 1 for x in faces))
+
+
+DICE = {"panels": _default_panels(), "history": []}  # history: 新しい順
 
 
 def _dice_save():
@@ -171,10 +187,17 @@ def _dice_load():
     try:
         with open(DICE_FILE, "rb") as f:
             data = json.loads(f.read().decode("utf-8"))
-        faces = data.get("faces")
-        if not (isinstance(faces, list) and len(faces) == 6 and
-                all(isinstance(x, str_types) and len(x) == 1 for x in faces)):
-            faces = list(DICE_DEFAULT_FACES)
+        panels = _default_panels()
+        raw = data.get("panels")
+        if isinstance(raw, dict):
+            for p in DICE_PANELS:
+                faces = raw.get(str(p))
+                if _valid_faces(faces):
+                    panels[p] = list(faces)
+        elif _valid_faces(data.get("faces")):
+            # 旧形式 (全台共通 1 セット) からの移行: 全台の初期値にする
+            for p in DICE_PANELS:
+                panels[p] = list(data["faces"])
         history = []
         for h in data.get("history", []):
             at = h.get("at")
@@ -184,16 +207,18 @@ def _dice_load():
                     isinstance(idx, list) and len(idx) == 5 and \
                     all(isinstance(i, int) and 0 <= i <= 5 for i in idx):
                 history.append({"at": at, "idx": list(idx), "text": text})
-        DICE = {"faces": list(faces), "history": history[:DICE_HISTORY_MAX]}
+        DICE = {"panels": panels, "history": history[:DICE_HISTORY_MAX]}
     except Exception:
-        DICE = {"faces": list(DICE_DEFAULT_FACES), "history": []}
+        DICE = {"panels": _default_panels(), "history": []}
 
 
 def _dice_roll(now):
     """出目を決めて CTL と履歴を更新する (CTL_LOCK / DICE_LOCK 取得済み前提)。
     dice.on の初回表示も「1 回振る」として扱い、履歴に残す。"""
     result = [_RNG.randint(0, 5) for _ in range(5)]
-    text = u"".join(DICE["faces"][i] for i in result)
+    # 履歴の文字列は「その台の面セット」でロール時点に組み立てる。
+    # 後から面を書き換えても、履歴の文字列は変わらない。
+    text = u"".join(DICE["panels"][p + 1][result[p]] for p in range(5))
     DICE["history"].insert(0, {"at": now, "idx": list(result), "text": text})
     del DICE["history"][DICE_HISTORY_MAX:]
     _dice_save()
@@ -211,7 +236,8 @@ def ctl_snapshot():
     with MSG_LOCK:
         msgs = [dict(m) for m in MSGS["items"]]
     with DICE_LOCK:
-        dice["faces"] = list(DICE["faces"])
+        dice["panels"] = dict((str(p), list(DICE["panels"][p]))
+                              for p in DICE_PANELS)
         dice["history"] = [{"at": h["at"], "text": h["text"]}
                             for h in DICE["history"][:DICE_HISTORY_SEND]]
     return {"now": now, "exhibit": exhibit, "inter": inter,
@@ -294,6 +320,11 @@ def ctl_command(data):
             CTL["dice"] = {"mode": "off", "anchor": d["anchor"],
                            "result": d["result"], "seq": d["seq"] + 1}
     elif cmd == "dice.faces":
+        # 台別設定: panel (1〜5) と、その台の 6 面だけを更新する。
+        panel = data.get("panel")
+        if not isinstance(panel, int) or isinstance(panel, bool) \
+                or panel not in DICE_PANELS:
+            raise ValueError("bad panel")
         faces = data.get("faces")
         if not isinstance(faces, list) or len(faces) != 6:
             raise ValueError("need 6 faces")
@@ -301,13 +332,13 @@ def ctl_command(data):
             if not isinstance(x, str_types) or len(x) != 1:
                 raise ValueError("each face must be 1 character")
         with DICE_LOCK:
-            DICE["faces"] = list(faces)
+            DICE["panels"][panel] = list(faces)
             _dice_save()
     elif cmd == "dice.reset":
-        # 文字セットを初期値 (壱・弐・参・肆・伍・陸) に戻して永続化する。
-        # 履歴はそのまま (文字列は振った時点のものを保持している)。
+        # 全台の文字セットを初期値 (壱・弐・参・肆・伍・陸) に戻して
+        # 永続化する。履歴はそのまま (文字列は振った時点のものを保持)。
         with DICE_LOCK:
-            DICE["faces"] = list(DICE_DEFAULT_FACES)
+            DICE["panels"] = _default_panels()
             _dice_save()
     elif cmd == "dice.history.clear":
         # 履歴だけを消す。文字セットは変えない。

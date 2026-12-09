@@ -41,6 +41,7 @@
   .note { color: #9db4cc; font-size: 12.5px; line-height: 1.7; }
   .err { color: #ff9d9d; font-size: 13px; min-height: 1.2em; margin-top: 8px; }
   #titleTap { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .panelFaces { margin-bottom: 14px; }
   .faces { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
   .faces label { display: block; font-size: 11px; color: #9db4cc; text-align: center; }
   .faces input { width: 100%; box-sizing: border-box; min-width: 0; border: 1px solid #33507c; border-radius: 10px;
@@ -113,24 +114,16 @@
       <button id="diceRollBtn">ダイスを振る<small>回転演出のあと全台一斉に確定</small></button>
       <button class="off" id="diceOffBtn">無効にする<small>通常表示に戻る</small></button>
     </div>
-    <div class="rowlabel">文字セット（6面・各1文字、面ごとに設定できます）</div>
-    <div class="faces" id="diceFaces">
-      <label>1の面<input type="text" maxlength="4" autocomplete="off"></label>
-      <label>2の面<input type="text" maxlength="4" autocomplete="off"></label>
-      <label>3の面<input type="text" maxlength="4" autocomplete="off"></label>
-      <label>4の面<input type="text" maxlength="4" autocomplete="off"></label>
-      <label>5の面<input type="text" maxlength="4" autocomplete="off"></label>
-      <label>6の面<input type="text" maxlength="4" autocomplete="off"></label>
-    </div>
-    <button class="auto" id="diceFacesBtn" style="width:100%">文字セットを保存</button>
+    <div class="rowlabel">文字セット（台 1〜5 ごとに 6 面・各 1 文字、台別に設定できます）</div>
+    <div id="diceFacesByPanel"></div>
     <div class="grid2" style="grid-template-columns: 1fr 1fr; margin-top:8px">
-      <button class="off" id="diceResetBtn">文字セットを初期値に戻す<small>壱・弐・参・肆・伍・陸</small></button>
+      <button class="off" id="diceResetBtn">全台の文字セットを初期値に戻す<small>壱・弐・参・肆・伍・陸</small></button>
       <button class="off" id="diceHistClearBtn">履歴をクリア<small>出目の履歴だけを消す</small></button>
     </div>
     <div class="rowlabel">履歴（新しい順）</div>
     <ul class="hist" id="diceHist"></ul>
     <div class="empty" id="diceHistEmpty">まだ出目がありません。</div>
-    <div class="note" style="margin-top:8px">出目はサーバが決めるので全台で必ず一致します。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。「文字セットを初期値に戻す」で面を初期値（壱・弐・参・肆・伍・陸）に戻せます。「履歴をクリア」は履歴だけを消し、文字セットは変わりません。</div>
+    <div class="note" style="margin-top:8px">出目（どの面が出るか）はサーバが決めるので全台で必ず一致しますが、表示する文字は台ごとに別のセットを設定できます。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。「全台の文字セットを初期値に戻す」で全台の面を初期値（壱・弐・参・肆・伍・陸）に戻せます。「履歴をクリア」は履歴だけを消し、文字セットは変わりません。</div>
     <div class="err" id="diceErr"></div>
   </section>
 </div>
@@ -170,6 +163,15 @@ function remainText(anchor, lenMs) {
   return ' <span class="dim">／ 自動復帰済み（各台は通常スケジュールを表示中）</span>';
 }
 
+// ダイスの現在の出目を、各台の文字セットで組み立てた文字列にする
+function diceResultText(dc) {
+  if (!dc || !dc.result) return '';
+  return dc.result.map(function (idx, p) {
+    var f = dc.panels && dc.panels[String(p + 1)];
+    return f ? (f[idx] || '？') : '？';
+  }).join('');
+}
+
 function render() {
   var el = document.getElementById('status');
   if (!state) { el.textContent = 'サーバに接続できません'; return; }
@@ -193,8 +195,7 @@ function render() {
   }
   var dc = state.dice;
   if (dc && dc.mode === 'on') {
-    var cur = (dc.result || []).map(function (i) { return dc.faces[i]; }).join('');
-    lines.push('ダイス： <b>有効</b> <span class="dim">現在の出目「' + cur + '」</span>');
+    lines.push('ダイス： <b>有効</b> <span class="dim">現在の出目「' + diceResultText(dc) + '」</span>');
   } else {
     lines.push('ダイス： <b>無効</b>');
   }
@@ -296,24 +297,77 @@ function applyDiceVisibility() {
 }
 applyDiceVisibility();
 
+/* 台別 (1〜5 台目) の文字セット入力欄を組み立てる。
+ * 各台: 見出し + 6 面の入力欄 (#diceFaces1 〜 #diceFaces5) + 保存ボタン。 */
+function onFacesSave(ev) {
+  var panel = parseInt(ev.currentTarget.getAttribute('data-panel'), 10);
+  var err = document.getElementById('diceErr');
+  var inputs = document.querySelectorAll('#diceFaces' + panel + ' input');
+  var faces = [];
+  var ok = true;
+  inputs.forEach(function (inp) {
+    var v = inp.value.replace(/^\s+|\s+$/g, '');
+    if (Array.from(v).length !== 1) ok = false;
+    faces.push(v);
+  });
+  if (!ok) { err.textContent = '文字セットは各マスに 1 文字ずつ入れてください'; return; }
+  send({ cmd: 'dice.faces', panel: panel, faces: faces }, 'diceErr');
+}
+(function buildDiceFaces() {
+  var wrap = document.getElementById('diceFacesByPanel');
+  for (var p = 1; p <= 5; p++) {
+    var box = document.createElement('div');
+    box.className = 'panelFaces';
+    var lab = document.createElement('div');
+    lab.className = 'rowlabel';
+    lab.textContent = p + '台目の文字セット';
+    box.appendChild(lab);
+    var grid = document.createElement('div');
+    grid.className = 'faces';
+    grid.id = 'diceFaces' + p;
+    for (var fi = 0; fi < 6; fi++) {
+      var l = document.createElement('label');
+      l.appendChild(document.createTextNode((fi + 1) + 'の面'));
+      var inp = document.createElement('input');
+      inp.type = 'text';
+      inp.maxLength = 4;
+      inp.autocomplete = 'off';
+      l.appendChild(inp);
+      grid.appendChild(l);
+    }
+    box.appendChild(grid);
+    var btn = document.createElement('button');
+    btn.className = 'auto';
+    btn.style.width = '100%';
+    btn.textContent = p + '台目の文字セットを保存';
+    btn.setAttribute('data-panel', String(p));
+    btn.addEventListener('click', onFacesSave);
+    box.appendChild(btn);
+    wrap.appendChild(box);
+  }
+})();
+
 function renderDice() {
   if (!diceUnlocked || !state || !state.dice) return;
   var dc = state.dice;
   var st = document.getElementById('diceStatus');
   if (dc.mode === 'on') {
-    var cur = (dc.result || []).map(function (i) { return dc.faces[i]; }).join('');
-    st.innerHTML = '状態： <b>有効</b> <span class="dim">現在の出目「' + cur + '」（' +
+    st.innerHTML = '状態： <b>有効</b> <span class="dim">現在の出目「' + diceResultText(dc) + '」（' +
       fmtTime(dc.anchor + 3600) + ' に全台確定）</span>';
   } else {
     st.innerHTML = '状態： <b>無効</b> <span class="dim">通常表示です</span>';
   }
   document.getElementById('diceRollBtn').disabled = dc.mode !== 'on';
-  // 文字セット入力: 編集中 (フォーカス中) はポーリングで上書きしない
-  var inputs = document.querySelectorAll('#diceFaces input');
-  var editing = false;
-  inputs.forEach(function (inp) { if (document.activeElement === inp) editing = true; });
-  if (!editing) {
-    inputs.forEach(function (inp, i) { inp.value = dc.faces[i] || ''; });
+  // 文字セット入力: 台ごとに、その台の欄を編集中 (フォーカス中) は
+  // ポーリングで上書きしない
+  for (var p = 1; p <= 5; p++) {
+    var inputs = document.querySelectorAll('#diceFaces' + p + ' input');
+    var editingP = false;
+    inputs.forEach(function (inp) { if (document.activeElement === inp) editingP = true; });
+    if (!editingP && dc.panels && dc.panels[String(p)]) {
+      var pf = dc.panels[String(p)];
+      inputs.forEach(function (inp, i) { inp.value = pf[i] || ''; });
+    }
   }
   var hist = document.getElementById('diceHist');
   hist.innerHTML = '';
@@ -338,21 +392,8 @@ document.getElementById('diceOffBtn').addEventListener('click', function () {
 document.getElementById('diceRollBtn').addEventListener('click', function () {
   send({ cmd: 'dice.roll' }, 'diceErr');
 });
-document.getElementById('diceFacesBtn').addEventListener('click', function () {
-  var err = document.getElementById('diceErr');
-  var inputs = document.querySelectorAll('#diceFaces input');
-  var faces = [];
-  var ok = true;
-  inputs.forEach(function (inp) {
-    var v = inp.value.replace(/^\s+|\s+$/g, '');
-    if (Array.from(v).length !== 1) ok = false;
-    faces.push(v);
-  });
-  if (!ok) { err.textContent = '文字セットは各マスに 1 文字ずつ入れてください'; return; }
-  send({ cmd: 'dice.faces', faces: faces }, 'diceErr');
-});
 document.getElementById('diceResetBtn').addEventListener('click', function () {
-  if (!window.confirm('文字セットを初期値（壱・弐・参・肆・伍・陸）に戻しますか？')) return;
+  if (!window.confirm('全台の文字セットを初期値（壱・弐・参・肆・伍・陸）に戻しますか？')) return;
   send({ cmd: 'dice.reset' }, 'diceErr');
 });
 document.getElementById('diceHistClearBtn').addEventListener('click', function () {

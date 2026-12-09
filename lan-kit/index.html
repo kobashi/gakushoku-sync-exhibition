@@ -5958,6 +5958,18 @@ function makeInteractive(env) {
   }
   function diceActive(dc) { return !!(dc && dc.mode === 'on' && isPanelM); }
 
+  // 自分の台の文字セット (面セットは台別設定)。/state の panels から
+  // 自分の台のぶんを取り出す。サーバ未対応などで panels が無い間は
+  // 旧形式の共通 faces にフォールバックし、それも無ければ null。
+  function diceMyFaces(dc) {
+    if (dc.panels) {
+      var f = dc.panels[String(panelM + 1)];
+      if (f && f.length === 6) return f;
+    }
+    if (dc.faces && dc.faces.length === 6) return dc.faces;
+    return null;
+  }
+
   // 決定的ハッシュ (0..1)。回転中の出目候補をサーバ時刻から再構成する。
   function dhash(n) {
     var x = Math.imul(n | 0, 2654435761);
@@ -6098,7 +6110,8 @@ function makeInteractive(env) {
     ctxD.textBaseline = 'middle';
     if (panelM <= 4) {
       var idx = diceGlyphIndex(dc, panelM, t);
-      var glyph = idx >= 0 ? dc.faces[idx] : '？';
+      var myFaces = diceMyFaces(dc);
+      var glyph = (idx >= 0 && myFaces) ? myFaces[idx] : '？';
       var size = Math.min(W, H) * 0.58;
       var rot = 0, scale = 1;
       if (myRolling) {
@@ -6189,8 +6202,9 @@ function makeInteractive(env) {
       // 1〜5台目は自分の停止時刻基準、6台目は全台確定基準
       phase: (!!dc.result && e < (panelM <= 4 ? myStopE : ALL_SETTLE_MS)) ? 'spin' : 'settled',
       glyphIndex: idx,
-      glyph: idx >= 0 ? dc.faces[idx] : null,
-      result: dc.result, faces: dc.faces, anchor: dc.anchor, seq: dc.seq,
+      glyph: idx >= 0 ? (diceMyFaces(dc) || [])[idx] || null : null,
+      result: dc.result, faces: diceMyFaces(dc), panels: dc.panels,
+      anchor: dc.anchor, seq: dc.seq,
       stopAt: dc.result ? dc.anchor + myStopE : null,
       allSettledAt: dc.result ? dc.anchor + ALL_SETTLE_MS : null,
       snd: { seq: diceSnd.seq, stopFired: diceSnd.stopFired, chordFired: diceSnd.chordFired },
