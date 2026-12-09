@@ -4922,8 +4922,8 @@ function makeInteractive(env) {
   /* ---------- 作品の状態 (センサー駆動の蓄積) ---------- */
   var E = [0, 0, 0, 0, 0, 0];            // ゾーンごとの反応エネルギー
   var lastWaveAt = [0, 0, 0, 0, 0, 0];
-  var waves = [];                        // {t0, zx, str}
-  var bursts = [];                       // {t0, zx, str}
+  var waves = [];                        // {t0, zx, str} 波はカメラ(動き)専用
+  var flashes = [];                      // {t0, str} 拍手の全体フラッシュ
   var engagement = 0;                    // 0..3 エスカレーション
   var lastActivityAt = 0;
   var finaleOn = false, finaleSwellDone = false;
@@ -4950,14 +4950,14 @@ function makeInteractive(env) {
       bell(SCALE[z], 0.10, 0, 3.2);
     }
   }
-  function spawnBurst(z, str) {
-    bursts.push({ t0: env.absNow(), zx: zoneCenter(z), str: str });
-    if (bursts.length > 12) bursts.shift();
+  // 拍手は波紋を出さず、画面全体のフラッシュで反応する (位置を持たない反応)
+  function spawnFlash(str) {
+    flashes.push({ t0: env.absNow(), str: str });
+    if (flashes.length > 8) flashes.shift();
   }
   function onLocalClap() {
     var z = isPanel ? panel : 2;
-    spawnBurst(z, 1.0);
-    waves.push({ t0: env.absNow(), zx: zoneCenter(z), str: 1.0 });
+    spawnFlash(1.0);
     engagement = clamp(engagement + 0.9, 0, 3);
     lastActivityAt = env.absNow();
     if (audio.live) {
@@ -4970,7 +4970,7 @@ function makeInteractive(env) {
   }
   function onRemoteClap(z) {
     if (z < 0 || z >= PANELS) return;
-    spawnBurst(z, 0.9);
+    spawnFlash(0.85);
     engagement = clamp(engagement + 0.4, 0, 3);
     lastActivityAt = env.absNow();
   }
@@ -4992,6 +4992,27 @@ function makeInteractive(env) {
     if (!senseEver && !isPanel) {
       var ds2 = demoSignal(z, t);
       return clamp(ds2.motion * 1.5 + ds2.level * 0.8, 0, 1);
+    }
+    return 0;
+  }
+  /* 波の発生専用の目標値: カメラの動きだけを見る。
+   * 音量 (level) は波を出さず、bustle 経由の全体の明るさ・瞬きの変調と
+   * ベルで反応する (何に反応したかを見分けられるようにするため)。 */
+  function zoneMotionTarget(z, t, info) {
+    if (sensor.demo) {
+      var ds = demoSignal(z, t);
+      return clamp(ds.motion * 1.5, 0, 1);
+    }
+    if (isPanel && z === panel) {
+      return clamp(sensor.motion * 1.6, 0, 1);
+    }
+    var rp = senseRemote[String(z + 1)];
+    if (rp && rp.age < 3000) {
+      return clamp(rp.motion * 1.6, 0, 1);
+    }
+    if (!senseEver && !isPanel) {
+      var ds2 = demoSignal(z, t);
+      return clamp(ds2.motion * 1.5, 0, 1);
     }
     return 0;
   }
@@ -5056,7 +5077,7 @@ function makeInteractive(env) {
     if (!wasActive) {
       wasActive = true;
       sensorStart(); senseStart(); audioStart();
-      E = [0, 0, 0, 0, 0, 0]; waves = []; bursts = [];
+      E = [0, 0, 0, 0, 0, 0]; waves = []; flashes = [];
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
       armLateUntil = 0; armDetuneUntil = 0; armMinorUntil = 0;
       lastDisTick = -1; climaxRungFor = {};
@@ -5127,16 +5148,19 @@ function makeInteractive(env) {
       }
     }
 
-    /* --- ゾーンエネルギーと波の発生 --- */
+    /* --- ゾーンエネルギーと波の発生 ---
+     * E (フィナーレ判定・光だまり・電球の act) は従来どおり動き+音量で
+     * 蓄積するが、波そのものの発生はカメラの動きだけを条件にする。 */
     var z, target;
     for (z = 0; z < PANELS; z++) {
       target = zoneTarget(z, t, info);
       var tau = target > E[z] ? 0.35 : 1.1;
       E[z] += (target - E[z]) * (1 - Math.exp(-dt / tau));
+      var mtarget = zoneMotionTarget(z, t, info);
       var thresh = theme === 1 ? 0.42 : 0.52;
-      if (target > thresh && t - lastWaveAt[z] > 1600) {
+      if (mtarget > thresh && t - lastWaveAt[z] > 1600) {
         var layer = Math.floor(engagement);
-        spawnWave(z, clamp(0.5 + target * 0.6, 0, 1) * ph.def.waveGain,
+        spawnWave(z, clamp(0.5 + mtarget * 0.6, 0, 1) * ph.def.waveGain,
           true, layer >= 2);
       }
     }
@@ -5336,9 +5360,9 @@ function makeInteractive(env) {
     drawFlow(t, info, ch, ph, vw, off, bright);
     drawMotes(t, ph, theme, vw, off, bright, twTs);
     drawWaves(t, vw, off, bright);
-    drawBursts(t, vw, off, bright);
     drawRares(t, info, rares, vw, off, bright);
     if (finaleOn) drawFinaleSweep(t, vw, off, bright);
+    drawFlashes(t, bright);
   }
 
   function rgbOf(c) { return 'rgb(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ')'; }
@@ -5639,29 +5663,19 @@ function makeInteractive(env) {
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  /* 拍手バースト (星屑) */
-  function drawBursts(t, vw, off, bright) {
-    ctx.globalCompositeOperation = 'lighter';
-    for (var i = bursts.length - 1; i >= 0; i--) {
-      var b = bursts[i];
-      var age = (t - b.t0) / 1000;
-      if (age > 1.1) { bursts.splice(i, 1); continue; }
-      var lx = b.zx - off;
-      if (lx < -80 || lx > W + 80) continue;
-      var cy = H * 0.38;
-      for (var k = 0; k < 26; k++) {
-        var ang = rnd(k * 3.1 + 4) * Math.PI * 2;
-        var spd = (0.10 + rnd(k * 5.7 + 8) * 0.30) * H;
-        var px = lx + Math.cos(ang) * spd * age;
-        var py = cy + Math.sin(ang) * spd * age + H * 0.18 * age * age;
-        var a = (1 - age / 1.1) * 0.8 * bright;
-        ctx.globalAlpha = clamp(a, 0, 0.85);
-        var sz = 2.5 + rnd(k + 2) * 4;
-        ctx.drawImage(glowSprite, px - sz, py - sz, sz * 2, sz * 2);
-      }
+  /* 拍手フラッシュ (画面全体が一瞬光る。波紋と違い位置を持たない) */
+  function drawFlashes(t, bright) {
+    for (var i = flashes.length - 1; i >= 0; i--) {
+      var f = flashes[i];
+      var age = (t - f.t0) / 1000;
+      if (age > 0.9) { flashes.splice(i, 1); continue; }
+      var a = f.str * Math.pow(1 - age / 0.9, 2) * 0.34 * bright;
+      if (a <= 0.003) continue;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(255,236,200,' + clamp(a, 0, 0.4).toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
     }
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'source-over';
   }
 
   /* レアイベントの描画 (sweep / bloom / cascade は時刻の純粋関数) */
@@ -5803,6 +5817,8 @@ function makeInteractive(env) {
       clapAnalyze: clapAnalyze,
       bulbProbe: bulbProbe,
       zoneSenseAt: zoneSenseAt,
+      zoneTarget: zoneTarget,
+      zoneMotionTarget: zoneMotionTarget,
       activeClapsAt: activeClapsAt,
       padEnvAt: padEnvAt,
       padFilterAt: padFilterAt,
@@ -5812,6 +5828,7 @@ function makeInteractive(env) {
           sensorLive: sensor.live, sensorDemo: sensor.demo,
           audioLive: audio.live, engagement: engagement,
           finaleOn: finaleOn, bustle: bustle, waves: waves.length,
+          flashes: flashes.length,
           armLateUntil: armLateUntil, armDetuneUntil: armDetuneUntil,
           armMinorUntil: armMinorUntil, curElapsed: curElapsed,
           planPhase: curPlan ? curPlan.phase : -1
