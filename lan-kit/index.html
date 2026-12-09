@@ -4390,7 +4390,11 @@ function makeInteractive(env) {
    * 台の強拍が重なる箇所では少し目立たせる)。
    * 音: 周期パターン専用のオルゴール音色 (ハンドベルとは別) で、
    * 各台が自台のパターンを自台の音程で鳴らす (強 = 大きめ + 余韻
-   * 長め、弱 = 小さく短く)。音は映像より間引いて鳴らす。
+   * 長め、弱 = 小さく短く)。間引きは周期単位 (鳴らす周期では
+   * パターンの全音が鳴り、鳴らさない周期はまるごと無音) なので、
+   * 強・弱の形が音だけでも聞き取れる。クライマックスの直前
+   * 30 秒間は間引きを無効化し、全台のパターンが鳴り重なった
+   * 状態から全一致の強拍へ収束させる。
    * 拍の判定は枠内 elapsed と共通位相 φ から決まる: 拍番号は
    * floor(elapsed - φ) で、全台のパターンは elapsed ≡ φ で拍頭
    * (強) が揃う。周期 2〜7 の最小公倍数は 420 拍 = 420 秒なので、
@@ -4771,9 +4775,37 @@ function makeInteractive(env) {
       o.start(t0); o.stop(t0 + d + 0.1);
     }
   }
+  // アクセント別の旧・音符単位の発音率 (強 = 毎回 / 中 = 約 6 割 /
+  // 弱 = 約 3 割)。周期単位の発音率 (PAT_CYCLE_P) への換算にだけ使う。
+  var PAT_ACC_P = [0.3, 0.6, 1.0];   // 添字 = アクセント (0=弱, 1=中, 2=強)
+  // 台別の周期発音率: 旧方式 (音符単位の間引き) の 1 周期あたりの
+  // 期待音数を、周期単位の発音率に換算したもの (パターン内の平均)。
+  // 鳴る周期では全音が鳴るので、総発音数は旧方式と同程度に保たれる。
+  var PAT_CYCLE_P = [];
+  for (var pci = 0; pci < PAT_ACCENTS.length; pci++) {
+    var psum = 0;
+    for (var pbi = 0; pbi < PAT_ACCENTS[pci].length; pbi++) psum += PAT_ACC_P[PAT_ACCENTS[pci][pbi]];
+    PAT_CYCLE_P.push(psum / PAT_ACCENTS[pci].length);
+  }
+  // 台 z の周期 cyc が「鳴る周期」かどうか (枠シードで決定的)。
+  // 周期 0 はクライマックスの拍 (拍 0 = 全台の強拍一致) を含むため
+  // 必ず鳴らす。
+  function patternCycleOn(z, seed, cyc) {
+    if (cyc === 0) return true;
+    return rnd(seed * 3.7 + z * 131.3 + cyc * 17.7) < PAT_CYCLE_P[z];
+  }
+  // クライマックス直前に間引きを無効化する区間の長さ (拍 = 秒)。
+  // 拍 0 (= クライマックスの瞬間) の手前この拍数ぶんは、全台とも
+  // 周期単位の間引きを外して全音を鳴らす。
+  var PAT_PRE_CLIMAX_S = 30;
   // 拍子パターンの 1 拍分をオルゴールで鳴らす (自台分のみ。プレビュー
-  // では全台分を半分の音量で)。音は映像より間引く: 強拍は毎周期、
-  // 中拍は約 6 割、弱拍は約 3 割の周期だけ鳴らす (枠シードで決定的)。
+  // では全台分を半分の音量で)。間引きは周期単位: 鳴らすと決まった
+  // 周期では強・中・弱の全音が欠けずに鳴り、鳴らさない周期は周期
+  // まるごと無音 (弱拍だけが落ちて強・弱の形が崩れないように)。
+  // 弱拍は強との対比を保ちつつ、食堂の環境音でも聞き取れる音量に
+  // してある (強 0.15 / 中 0.10 / 弱 0.08、減衰は 2.4 / 1.5 / 1.1 秒)。
+  // クライマックス直前 (拍 0 の手前 PAT_PRE_CLIMAX_S 拍 = 30 秒) は
+  // 間引きを無効化し、その区間の拍は周期のオン・オフに関係なく鳴る。
   // 導入フレーズの間 (elapsed < 6 秒) と、取りこぼした古い拍は鳴らさない。
   function patternBeat(beatIdx, plan, seed, elapsedS) {
     if (!audio.live) return;
@@ -4786,10 +4818,10 @@ function makeInteractive(env) {
       var pos = ((beatIdx % per) + per) % per;
       var acc = PAT_ACCENTS[z][pos];
       var cyc = Math.floor(beatIdx / per);
-      var p = acc === 2 ? 1 : acc === 1 ? 0.6 : 0.3;
-      if (rnd(seed * 3.7 + z * 131.3 + cyc * 17.7 + pos * 7.1) >= p) continue;
-      var vol = (acc === 2 ? 0.15 : acc === 1 ? 0.10 : 0.055) * (isPanel ? 1 : 0.5);
-      var dec = acc === 2 ? 2.4 : acc === 1 ? 1.5 : 0.9;
+      var preCx = beatIdx >= -PAT_PRE_CLIMAX_S && beatIdx < 0;
+      if (!preCx && !patternCycleOn(z, seed, cyc)) continue;
+      var vol = (acc === 2 ? 0.15 : acc === 1 ? 0.10 : 0.08) * (isPanel ? 1 : 0.5);
+      var dec = acc === 2 ? 2.4 : acc === 1 ? 1.5 : 1.1;
       musicBox(MB_FREQ[z], vol, 0, dec);
     }
   }
@@ -5768,6 +5800,8 @@ function makeInteractive(env) {
       climaxStartAt: climaxStartAt,
       patternAccentAt: patternAccentAt,
       patternGlow: patternGlow,
+      patternCycleOn: patternCycleOn,
+      patCycleP: PAT_CYCLE_P,
       strongCountAt: strongCountAt,
       patBeats: PAT_BEATS,
       patAccents: PAT_ACCENTS,
