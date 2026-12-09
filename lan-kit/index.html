@@ -4377,29 +4377,29 @@ function makeInteractive(env) {
    * 通常表示では一切説明しない。debug=1 のときだけ周期と予定を表示する。
    *
    * 周期設計: 1 拍 = 1 秒 (60 BPM) を単位とするポリリズム。
-   * 5 要素の周期は 2・3・4・5・7 拍 = そのまま 2・3・4・5・7 秒
-   * (小さい拍数ほど頻繁)。全台グローバルな発火では気が付かれにく
-   * かったため、各要素を担当台に割り当てた台別発火にする:
-   *   台1: 落ちる湯気の増加 (2 拍 = 2 秒) — 台1 の範囲だけに落ちる
-   *   台2: ベルの半拍遅れ   (3 拍 = 3 秒) — 台2 が鳴らす音だけが遅れる
-   *   台3: 世界の瞬き       (4 拍 = 4 秒) — 台3 の電球群だけが止まる
-   *   台4: ベルの音程ずれ   (5 拍 = 5 秒) — 台4 が鳴らす音だけがずれる
-   *   台5: フレーズ短調化   (7 拍 = 7 秒) — 台5 担当フレーズの末尾だけ短調化
-   *   台6: 基礎拍           (1 拍 = 1 秒) — ごく小さな明滅で全体の物差し
-   * 発生判定の単位は枠内ローカルの 1 秒 (tick = floor(elapsed))。
-   * 5 要素は共通の位相 φ を共有し、elapsed ≡ φ (mod 周期) で発火する。
-   * 周期の最小公倍数は 420 拍 = 420 秒なので、全要素の一致
-   * (クライマックス) は φ + 420k のみ。420 は枠 (600〜690 秒) より
-   * 短いため、φ は「次の一致 φ+420 が枠外に出て、前の一致 φ-420 も
-   * 枠外 (負) になる」範囲 (枠長-390 〜 390 秒) にシードで置き、
-   * クライマックスは各枠ちょうど 1 回に保つ。クライマックスの間は台別制限が外れ、
-   * 従来どおり 6 台全部で全要素が同時に立つ。
-   * 部分一致は各周期の公倍数で豊富に起こる (例: 湯気と瞬きは
-   * 4 秒ごと、遅れと音程ずれは 15 秒ごとに重なる)。
-   * ベル系のアーム (遅れ・音程ずれ・短調化) は、発火から周期の半分
-   * だけ有効な「有効窓」を持つ: 窓を過ぎたアームは失効するので、
-   * 違和感は頻繁だが毎回は乗らない。アームの消費も担当台の音に
-   * 限る (担当外の台の音はアームを消費しない)。
+   * 各台が自分の拍子 (周期) を持ち、その周期内のアクセント列
+   * (強・中・弱) を映像と音で繰り返し表現する「台別拍子パターン」:
+   *   台1: 2 拍 — 強・弱
+   *   台2: 3 拍 — 強・弱・弱
+   *   台3: 4 拍 — 強・弱・中・弱
+   *   台4: 5 拍 — 強・弱・強・弱・弱 (2+3)
+   *   台5: 6 拍 — 強・弱・弱・中・弱・弱 (3+3)
+   *   台6: 7 拍 — 強・弱・強・弱・強・弱・弱 (2+2+3)
+   * 映像: その台の電球群が自台のパターンで明滅する (強 = 明るい
+   * 閃光、弱 = 淡い光、中 = その中間。常時うっすら効かせ、複数の
+   * 台の強拍が重なる箇所では少し目立たせる)。
+   * 音: 周期パターン専用のオルゴール音色 (ハンドベルとは別) で、
+   * 各台が自台のパターンを自台の音程で鳴らす (強 = 大きめ + 余韻
+   * 長め、弱 = 小さく短く)。音は映像より間引いて鳴らす。
+   * 拍の判定は枠内 elapsed と共通位相 φ から決まる: 拍番号は
+   * floor(elapsed - φ) で、全台のパターンは elapsed ≡ φ で拍頭
+   * (強) が揃う。周期 2〜7 の最小公倍数は 420 拍 = 420 秒なので、
+   * 全台の一致 (クライマックス) は φ + 420k のみ。420 は枠
+   * (600〜690 秒) より短いため、φ は「次の一致 φ+420 が枠外に
+   * 出て、前の一致 φ-420 も枠外 (負) になる」範囲 (枠長-390 〜
+   * 390 秒) にシードで置き、クライマックスは各枠ちょうど 1 回に
+   * 保つ。クライマックスでは全台が同時に強拍を打ち、従来の
+   * 合唱フレーズ (ハンドベル) も鳴る。
    * 常駐型 (ズレ電球 / 白電球カウントダウン / オーロラ帯) は
    * クライマックスの 6 秒間だけ際立つ形で参加する。 */
   var TOTAL_BULBS = PANELS * 3 * 8;
@@ -4412,18 +4412,22 @@ function makeInteractive(env) {
     whiteRank = new Array(TOTAL_BULBS);
     for (i = 0; i < order.length; i++) whiteRank[order[i]] = i;
   }
-  var DIS_TICK_S = 1;   // 発生判定の単位は 1 秒
-  var DIS_BEAT_S = 1;   // 1 拍 = 1 秒 (60 BPM)
-  var DIS_LOOP_S = 420; // 全要素の一致間隔 = LCM(2,3,4,5,7) 拍 = 420 拍 = 420 秒
-  // 要素ごとの周期 (拍 = 秒): 頻繁な側は視覚系、長い側はベル系に割り当てる
-  var DIS_BEATS = { fall: 2, late: 3, blink: 4, detune: 5, minor: 7 };
-  var DIS_PERIODS = { blink: 4, fall: 2, late: 3, detune: 5, minor: 7 };          // 秒 (= 拍 × 1)
-  var DIS_COUNTS = { blink: 105, fall: 210, late: 140, detune: 84, minor: 60 };  // 420 秒あたりの発火回数
-  var DIS_ARM_FRAC = 0.5;   // アームの有効窓 = 周期 × この割合 (過ぎたら失効)
-  // 台別割り当て (0 始まりのパネル番号): 湯気=台1 / 遅れ=台2 / 瞬き=台3 /
-  // 音程ずれ=台4 / 短調化=台5。台6 は基礎拍 (baseBeatAt) を受け持つ。
-  var DIS_PANEL = { fall: 0, late: 1, blink: 2, detune: 3, minor: 4 };
-  var DIS_BASE_PANEL = 5;   // 台6: 基礎拍
+  var PAT_BEAT_S = 1;   // 1 拍 = 1 秒 (60 BPM)
+  var PAT_LOOP_S = 420; // 全台の一致間隔 = LCM(2,3,4,5,6,7) 拍 = 420 拍 = 420 秒
+  // 台別拍子 (0 始まりのパネル番号順): 台1=2拍 … 台6=7拍
+  var PAT_BEATS = [2, 3, 4, 5, 6, 7];
+  // 周期内のアクセント列 (2=強, 1=中, 0=弱)。先頭は全台とも強で、
+  // elapsed = φ の瞬間に全台の強拍が揃う (= クライマックス)。
+  var PAT_ACCENTS = [
+    [2, 0],                // 台1: 2 拍 — 強・弱
+    [2, 0, 0],             // 台2: 3 拍 — 強・弱・弱
+    [2, 0, 1, 0],          // 台3: 4 拍 — 強・弱・中・弱
+    [2, 0, 2, 0, 0],       // 台4: 5 拍 — 強・弱・強・弱・弱 (2+3)
+    [2, 0, 0, 1, 0, 0],    // 台5: 6 拍 — 強・弱・弱・中・弱・弱 (3+3)
+    [2, 0, 2, 0, 2, 0, 0]  // 台6: 7 拍 — 強・弱・強・弱・強・弱・弱 (2+2+3)
+  ];
+  // オルゴールの台別音程 (C6 D6 E6 F6 G6 A6: ハンドベルより 1 オクターブ上)
+  var MB_FREQ = [1046.50, 1174.66, 1318.51, 1396.91, 1567.98, 1760.00];
   function dissonancePlan(info) {
     var seed = slotSeed(info);
     var d = new Date(info.start);
@@ -4436,11 +4440,10 @@ function makeInteractive(env) {
     plan.slowDir = rnd(seed * 61 + 1) > 0.5 ? 1 : -1;
     // 白く灯る電球の数 = クリスマスまでの日数 (12/1 -> 25 個, 12/25 -> 1 個)
     plan.whiteCount = (d.getMonth() === 11) ? (26 - d.getDate()) : 0;
-    // 全要素共通の位相 φ (枠ごとにシードで決まる)。
-    // 各要素は elapsed ≡ φ (mod 周期) で発火し、offset は φ を周期で
-    // 割った剰余として持つ。全要素が一致するのは φ + 420k のみで、
-    // それがクライマックス。全一致周期 (420 秒) は枠 (600〜690 秒)
-    // より短いため、φ を枠内のどこにでも置くと 2 回入る枠が出る。
+    // 全台共通の位相 φ (枠ごとにシードで決まる)。
+    // 全台のパターンは elapsed ≡ φ で拍頭 (強) が揃い、それが
+    // クライマックス。全一致周期 (420 秒) は枠 (600〜690 秒) より
+    // 短いため、φ を枠内のどこにでも置くと 2 回入る枠が出る。
     // 一致は φ+420k (k は整数) のすべてに起こるので、枠内が 1 回に
     // なる条件は「φ+420 が枠外」かつ「φ-420 が枠外 (負)」の両立:
     // 枠長-420 < φ < 420。余白を 30 秒ずつ取って
@@ -4449,50 +4452,42 @@ function makeInteractive(env) {
     // 枠の中央帯 (210〜390 秒付近) に来る。
     var durS = (info.end - info.start) / 1000;
     if (!(durS > 0)) durS = 640;
-    var phiLo = durS - DIS_LOOP_S + 30; if (phiLo < 30) phiLo = 30;
-    var phiHi = DIS_LOOP_S - 30; if (phiHi < phiLo + 60) phiHi = phiLo + 60;
+    var phiLo = durS - PAT_LOOP_S + 30; if (phiLo < 30) phiLo = 30;
+    var phiHi = PAT_LOOP_S - 30; if (phiHi < phiLo + 60) phiHi = phiLo + 60;
     plan.phase = phiLo + Math.floor(rnd(seed * 67 + 11) * (phiHi - phiLo));
-    plan.offBlink = plan.phase % DIS_PERIODS.blink;
-    plan.offFall = plan.phase % DIS_PERIODS.fall;
-    plan.offLate = plan.phase % DIS_PERIODS.late;
-    plan.offDetune = plan.phase % DIS_PERIODS.detune;
-    plan.offMinor = plan.phase % DIS_PERIODS.minor;
     plan.climaxSecs = [plan.phase];
     return plan;
   }
-  function disTick(elapsedS) { return Math.floor(elapsedS / DIS_TICK_S); }
-  function disOffset(plan, kind) {
-    return kind === 'blink' ? plan.offBlink :
-      kind === 'fall' ? plan.offFall :
-      kind === 'late' ? plan.offLate :
-      kind === 'detune' ? plan.offDetune : plan.offMinor;
+  // 台 z の拍子パターンの現在位置 (純粋関数)。
+  // 拍番号 beat = floor(elapsed - φ): φ の瞬間に全台が拍頭 (強) で揃う。
+  // pos は周期内の位置、accent は 2=強 / 1=中 / 0=弱、u は拍内の経過割合。
+  function patternAccentAt(z, plan, elapsedS) {
+    var per = PAT_BEATS[z];
+    var rel = elapsedS - plan.phase;
+    var beat = Math.floor(rel);
+    var pos = ((beat % per) + per) % per;
+    return { beat: beat, pos: pos, accent: PAT_ACCENTS[z][pos], u: rel - beat };
   }
-  // その tick が kind の周期に一致するか
-  function disArmed(plan, kind, tick) {
-    var m = (tick - disOffset(plan, kind)) % DIS_PERIODS[kind];
-    if (m < 0) m += DIS_PERIODS[kind];
-    return m === 0;
+  // この瞬間に強拍を打っている台の数 (位相の一致度)
+  function strongCountAt(plan, elapsedS) {
+    var beat = Math.floor(elapsedS - plan.phase), n = 0;
+    for (var z = 0; z < PANELS; z++) {
+      var per = PAT_BEATS[z];
+      var pos = ((beat % per) + per) % per;
+      if (PAT_ACCENTS[z][pos] === 2) n++;
+    }
+    return n;
   }
-  // kind の発生秒リスト (0..limitS)
-  function disSecs(plan, kind, limitS) {
-    var out = [];
-    var maxTick = Math.floor(limitS / DIS_TICK_S);
-    for (var tk = 0; tk <= maxTick; tk++) if (disArmed(plan, kind, tk)) out.push(tk * DIS_TICK_S);
-    return out;
-  }
-  // kind の直近の発火秒 (elapsedS 以下で最大の発火秒)。無ければ -1
-  function disLastFire(plan, kind, elapsedS) {
-    var per = DIS_PERIODS[kind];
-    var s = Math.floor(elapsedS);
-    var m = (s - disOffset(plan, kind)) % per;
-    if (m < 0) m += per;
-    var last = s - m;
-    return last >= 0 ? last : -1;
-  }
-  // elapsedS が「世界の瞬き」の窓 [b, b+1.1) 内なら窓の開始秒、なければ -1
-  function blinkStartAt(plan, elapsedS) {
-    var lf = disLastFire(plan, 'blink', elapsedS);
-    return (lf >= 0 && elapsedS - lf < 1.1) ? lf : -1;
+  // 台 z の電球群に乗るパターンの明滅の強さ 0..1 (純粋関数)。
+  // 拍頭でアクセントに応じたピークに達し、拍内で減衰する (強ほど尾が長い)。
+  // 複数の台の強拍が重なる箇所では少し目立たせる (クライマックスで最大)。
+  function patternGlow(z, plan, elapsedS) {
+    var pa = patternAccentAt(z, plan, elapsedS);
+    var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : 0.34;
+    var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : 2.6;
+    var g = peak * Math.pow(1 - pa.u, k);
+    var sc = strongCountAt(plan, elapsedS);
+    return g * (1 + 0.16 * Math.max(0, sc - 1));
   }
   // elapsedS がクライマックス窓 [c, c+6) 内なら窓の開始秒、なければ -1
   function climaxStartAt(plan, elapsedS) {
@@ -4502,41 +4497,6 @@ function makeInteractive(env) {
     }
     return -1;
   }
-  function isClimaxTick(plan, tick) {
-    var sec = tick * DIS_TICK_S;
-    for (var i = 0; i < plan.climaxSecs.length; i++) if (sec === plan.climaxSecs[i]) return true;
-    return false;
-  }
-  // その瞬間に余分に落ちる湯気の粒数 (発火から周期の半分だけ増え、クライマックスで最大)
-  function fallExtraAt(plan, elapsedS) {
-    if (climaxStartAt(plan, elapsedS) >= 0) return 4;
-    var lf = disLastFire(plan, 'fall', elapsedS);
-    return (lf >= 0 && elapsedS - lf < DIS_PERIODS.fall * DIS_ARM_FRAC) ? 2 : 0;
-  }
-  // 台6 の基礎拍: 1 拍 (1 秒) ごとの小さな明滅の強さ 0..1 (拍頭で 1、
-  // 拍の終わりに向けて減衰)。枠内 elapsed の純粋関数なので全台で一致し、
-  // 台6 の電球だけが共通の拍で明滅する (他の台の周期を読む物差し)。
-  function baseBeatAt(elapsedS) {
-    var f = elapsedS % DIS_BEAT_S;
-    if (f < 0) f += DIS_BEAT_S;
-    var u = f / DIS_BEAT_S;
-    return Math.pow(1 - u, 3);
-  }
-  // 落ちる湯気の粒の仮想座標 x: 担当は台1 のみ (台1 の可視範囲の内側に
-  // 収める)。クライマックスの間だけ全台に広がる。ts は絶対時刻 (秒)。
-  function fallSteamX(sd, ts, plan, elapsedS, vw) {
-    var sway = Math.sin(ts * 0.24 + sd);
-    if (climaxStartAt(plan, elapsedS) >= 0) return rnd(sd + 2) * vw + sway * vw * 0.012;
-    var span = zoneSpan();
-    return span * 0.02 + rnd(sd + 2) * span * 0.96 + sway * span * 0.012;
-  }
-  // debug 用: elapsedS より後で最初の発生秒。無ければ -1
-  function disNext(plan, kind, elapsedS) {
-    var list = disSecs(plan, kind, 1500);
-    for (var i = 0; i < list.length; i++) if (list[i] > elapsedS) return list[i];
-    return -1;
-  }
-
   /* ---------- 拍手検出 (純粋関数寄り: 単体テスト対象) ----------
    * bins: AnalyserNode の getByteFrequencyData (長さ = fftSize/2)。
    * 拍手 = 高域 (2.5k-9kHz) が広帯域に (平坦度が高い) 急上昇する。
@@ -4787,31 +4747,63 @@ function makeInteractive(env) {
       o.start(t0); o.stop(t0 + parts[i][2] + 0.1);
     }
   }
+  // オルゴール: 周期パターン専用の音色 (ハンドベルとは別)。
+  // 基音 + 高次倍音 (2x / 4x / 10x) が高音ほど速く減衰するキラッとした音。
+  // アタックは約 12ms の直線ランプで少し柔らかくし、ベルと同じく
+  // 再生直後は拍手検出にガード窓を置く (狭帯域の音なので平坦度条件でも
+  // 拍手とは判定されない。二重の安全策)。
+  function musicBox(freq, vol, delaySec, decay) {
+    if (!audio.ctx || !audio.live) return;
+    var t0 = audio.ctx.currentTime + (delaySec || 0);
+    var gUntil = env.absNow() + (delaySec || 0) * 1000 + 300;
+    if (gUntil > sensor.clapSt.guardUntil) sensor.clapSt.guardUntil = gUntil;
+    var parts = [[1, 1.0, 1.0], [2.0, 0.22, 0.55], [4.02, 0.30, 0.30], [9.90, 0.10, 0.12]];
+    for (var i = 0; i < parts.length; i++) {
+      var o = audio.ctx.createOscillator();
+      var g = audio.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq * parts[i][0];
+      var d = Math.max(0.15, decay * parts[i][2]);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, vol * parts[i][1]), t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+      o.connect(g); g.connect(audio.master);
+      o.start(t0); o.stop(t0 + d + 0.1);
+    }
+  }
+  // 拍子パターンの 1 拍分をオルゴールで鳴らす (自台分のみ。プレビュー
+  // では全台分を半分の音量で)。音は映像より間引く: 強拍は毎周期、
+  // 中拍は約 6 割、弱拍は約 3 割の周期だけ鳴らす (枠シードで決定的)。
+  // 導入フレーズの間 (elapsed < 6 秒) と、取りこぼした古い拍は鳴らさない。
+  function patternBeat(beatIdx, plan, seed, elapsedS) {
+    if (!audio.live) return;
+    if (elapsedS < 6) return;
+    if (elapsedS - (plan.phase + beatIdx) > 1.5) return;
+    var zs = isPanel ? [panel] : [0, 1, 2, 3, 4, 5];
+    for (var i = 0; i < zs.length; i++) {
+      var z = zs[i];
+      var per = PAT_BEATS[z];
+      var pos = ((beatIdx % per) + per) % per;
+      var acc = PAT_ACCENTS[z][pos];
+      var cyc = Math.floor(beatIdx / per);
+      var p = acc === 2 ? 1 : acc === 1 ? 0.6 : 0.3;
+      if (rnd(seed * 3.7 + z * 131.3 + cyc * 17.7 + pos * 7.1) >= p) continue;
+      var vol = (acc === 2 ? 0.15 : acc === 1 ? 0.10 : 0.055) * (isPanel ? 1 : 0.5);
+      var dec = acc === 2 ? 2.4 : acc === 1 ? 1.5 : 0.9;
+      musicBox(MB_FREQ[z], vol, 0, dec);
+    }
+  }
   function noteOwner(idx) { return ((idx % PANELS) + PANELS) % PANELS; }
   var curPlan = null, curElapsed = 0;
-  // 違和感のアーム: 周期の発火秒で立ち、自分の担当音を鳴らした台だけが
-  // 消費する。アームは「有効期限 (枠内 elapsed 秒)」で保持し、発火から
-  // 周期の半分 (DIS_ARM_FRAC) を過ぎると失効する (短い周期でも全音に
-  // 乗らないための窓)。立つ時刻は絶対時刻から決定的に決まるため全台で一致する。
-  // 台別割り当て: 遅れは台2 の音、音程ずれは台4 の音、短調化は台5 担当
-  // フレーズの末尾でのみ消費される (担当外の音はアームを消費しない)。
-  // クライマックスの間だけ台別制限が外れる。
-  var armLateUntil = 0, armDetuneUntil = 0, armMinorUntil = 0;
-  var lastDisTick = -1, climaxRungFor = {};
+  // 拍子パターンの発音状態: 最後に処理した拍番号 (枠ごとにリセット)。
+  // クライマックスの合唱フレーズを鳴らした枠の記録。
+  var lastPatBeat = null, climaxRungFor = {};
   function playNote(idx, vol, delaySec, decay, fmult, minorLast) {
     // その音の担当台だけが鳴らす (全台のスピーカーで一つの合唱にする)
     if (isPanel && noteOwner(idx) !== panel) return false;
     var f = SCALE[((idx % SCALE.length) + SCALE.length) % SCALE.length] * (fmult || 1);
-    var dl = delaySec || 0;
-    // 仕掛け: 有効窓内のアームをこの 1 音に適用 (遅れ優先、1 音に 1 つまで)。
-    // 台別割り当てにより、遅れは台2 の音・音程ずれは台4 の音でのみ消費する。
-    // クライマックスの間は全台で全要素が同時に立つため、台別制限を外す。
-    var owner = noteOwner(idx);
-    var inClimax = curPlan && climaxStartAt(curPlan, curElapsed) >= 0;
-    if (curElapsed < armLateUntil && (inClimax || owner === DIS_PANEL.late)) { armLateUntil = 0; dl += 0.22; }
-    else if (curElapsed < armDetuneUntil && (inClimax || owner === DIS_PANEL.detune)) { armDetuneUntil = 0; f *= 1.018; }
     if (minorLast) f *= 0.944;
-    bell(f, vol, dl, decay);
+    bell(f, vol, delaySec || 0, decay);
     return true;
   }
   function playMotif(motif, vol, noteLimit, whenDelay) {
@@ -4821,16 +4813,8 @@ function makeInteractive(env) {
       if (list.length >= noteLimit) break;
       list.push(motif.notes[i]);
     }
-    // 短調化は台5 が受け持つフレーズ (末尾の音の担当が台5) でのみ消費する。
-    // フレーズのローテーション自体は従来どおり。クライマックスの
-    // フレーズは従来どおり末尾に短調化が乗る (台別制限を外す)。
-    var inClimax = curPlan && climaxStartAt(curPlan, curElapsed) >= 0;
     for (var j = 0; j < list.length; j++) {
-      var isLast = j === list.length - 1;
-      var minorArmed = isLast && curElapsed < armMinorUntil &&
-        (inClimax || noteOwner(list[j][0]) === DIS_PANEL.minor);
-      var played = playNote(list[j][0], vol, (whenDelay || 0) + list[j][1] * motif.beat, 3.4, 1, minorArmed);
-      if (minorArmed && played) armMinorUntil = 0;
+      playNote(list[j][0], vol, (whenDelay || 0) + list[j][1] * motif.beat, 3.4, 1, false);
     }
   }
   /* ---------- 環境音パッドの抑揚 (通低音の改善) ----------
@@ -5079,8 +5063,7 @@ function makeInteractive(env) {
       sensorStart(); senseStart(); audioStart();
       E = [0, 0, 0, 0, 0, 0]; waves = []; flashes = [];
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
-      armLateUntil = 0; armDetuneUntil = 0; armMinorUntil = 0;
-      lastDisTick = -1; climaxRungFor = {};
+      lastPatBeat = null; climaxRungFor = {};
       ambientTickSeen = -1; padChordIdx = -1;
     }
     if (STUB) sensorTick();
@@ -5095,26 +5078,26 @@ function makeInteractive(env) {
     var plan = dissonancePlan(info);
     curPlan = plan; curElapsed = elapsed;
 
-    /* --- 違和感の周期アームとクライマックスの合唱フレーズ ---
-     * tick 境界を跨ぐたびに、その tick の周期に一致する要素をアームする。
-     * クライマックス tick では静かなフレーズを 1 つ鳴らし、その最初の音に
-     * 遅れ、次の音に音程ずれ、最後の音に短調化が同時に乗る。 */
-    var dTick = disTick(elapsed);
-    if (lastDisTick < 0) lastDisTick = dTick - 1;
-    if (dTick > lastDisTick) {
-      for (var tk2 = lastDisTick + 1; tk2 <= dTick; tk2++) {
-        if (disArmed(plan, 'late', tk2)) armLateUntil = tk2 + DIS_PERIODS.late * DIS_ARM_FRAC;
-        if (disArmed(plan, 'detune', tk2)) armDetuneUntil = tk2 + DIS_PERIODS.detune * DIS_ARM_FRAC;
-        if (disArmed(plan, 'minor', tk2)) armMinorUntil = tk2 + DIS_PERIODS.minor * DIS_ARM_FRAC;
-        if (isClimaxTick(plan, tk2)) {
-          var cKey = info.start + ':climax:' + tk2;
+    /* --- 台別拍子パターンの発音とクライマックスの合唱フレーズ ---
+     * 拍境界を跨ぐたびに、その拍のアクセントで自台のオルゴールを
+     * 鳴らす (間引きあり)。拍番号 0 (= elapsed が φ に達した瞬間) が
+     * クライマックスで、全台の強拍が揃い、静かな合唱フレーズ
+     * (ハンドベル) を 1 つ鳴らす。映像側の明滅は patternGlow が
+     * 毎フレーム純粋関数で計算する。 */
+    var pBeat = Math.floor(elapsed - plan.phase);
+    if (lastPatBeat === null) lastPatBeat = pBeat;
+    if (pBeat > lastPatBeat) {
+      for (var pb = lastPatBeat + 1; pb <= pBeat; pb++) {
+        patternBeat(pb, plan, seed, elapsed);
+        if (pb === 0) {
+          var cKey = info.start + ':climax';
           if (!climaxRungFor[cKey]) {
             climaxRungFor[cKey] = true;
-            if (audio.live) playMotif(motifFor(info, 91 + tk2), 0.11, 4, 0);
+            if (audio.live) playMotif(motifFor(info, 91 + plan.phase), 0.11, 4, 0);
           }
         }
       }
-      lastDisTick = dTick;
+      lastPatBeat = pBeat;
     }
 
     /* --- 導入フレーズ (チャイム風 4 音 + 締めの和音) --- */
@@ -5283,13 +5266,7 @@ function makeInteractive(env) {
     var vw = viewWidth(), off = myOffsetX();
     var ts = t / 1000;
     var elapsedS = info.elapsed / 1000;
-    // 仕掛け: 「世界の瞬き」— 周期 tick の頭で約 1.1 秒だけ瞬きの位相を止める。
-    // 台別割り当てにより凍結するのは台3 の電球群だけ (他台の電球・LED反応は
-    // 生きた時計で瞬き続ける)。クライマックスの間は全台の電球が止まる。
-    // 星とモートは会場全体の要素として生きた時計を使う。
-    var blinkStart = blinkStartAt(plan, elapsedS);
     var twTs = ts;
-    var twTsFrozen = blinkStart >= 0 ? (info.start + blinkStart * 1000) / 1000 : ts;
     var groundY = H * 0.70;
     var bright = ch.bright * ph.def.bright * (0.82 + 0.45 * bustle);
     var seasonRich = 0.55 + 0.45 * sP;
@@ -5356,7 +5333,7 @@ function makeInteractive(env) {
     drawAuroraBand(aurora.cx, aurora.hw, H * 0.10, H * 0.68, auroraA, ts, off, H * 0.045);
 
     drawSteam(t, ch, ph, theme, vw, off, bright, plan, elapsedS);
-    drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS, twTsFrozen);
+    drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS);
     drawFlow(t, info, ch, ph, vw, off, bright);
     drawMotes(t, ph, theme, vw, off, bright, twTs);
     drawWaves(t, vw, off, bright);
@@ -5370,9 +5347,8 @@ function makeInteractive(env) {
   /* 湯気: 下辺から立ちのぼる柔らかい光の粒子 */
   function drawSteam(t, ch, ph, theme, vw, off, bright, plan, elapsedS) {
     var ts = t / 1000;
-    // 落ちる粒: 常駐分 + 周期分 (周期 tick で増え、クライマックスで最大)。
-    // 落ちる範囲は台1 のみ (クライマックスの間だけ全台に広がる)。
-    var fallCount = plan.fallSteam + fallExtraAt(plan, elapsedS);
+    // 落ちる粒: 常駐分のみ (粒数は枠ごとに決まる)。範囲は全台。
+    var fallCount = plan.fallSteam;
     var amount = ph.def.steam * (0.45 + 1.25 * bustle) * (theme === 0 ? 1.5 : 1.0);
     var N = Math.floor(26 + 60 * clamp(amount, 0, 1.6) / 1.6);
     ctx.globalCompositeOperation = 'lighter';
@@ -5380,10 +5356,9 @@ function makeInteractive(env) {
       var sd = i * 13.7 + 5;
       var period = 9 + rnd(sd) * 8;
       var ph1 = ((ts / period + rnd(sd + 1)) % 1);
-      // 仕掛け: 最初の数粒だけは下向きに落ちる (x は台1 の範囲に限る)
+      // 最初の数粒だけは下向きに落ちる
       var falling = i < fallCount;
-      var bx = falling ? fallSteamX(sd, ts, plan, elapsedS, vw)
-                       : rnd(sd + 2) * vw + Math.sin(ts * 0.24 + sd) * vw * 0.012;
+      var bx = rnd(sd + 2) * vw + Math.sin(ts * 0.24 + sd) * vw * 0.012;
       var lx = bx - off;
       if (lx < -90 || lx > W + 90) continue;
       var y = falling ? H * (0.30 + ph1 * 0.52) : H * (1.0 - ph1 * 0.55);
@@ -5407,10 +5382,9 @@ function makeInteractive(env) {
    *   動きの重心に近い電球ほど強い。
    * - ざわめき: 全体の瞬きの深さが bustle で深くなる (個別電球に効く)。
    * - 拍手: 起点の台から瞬きのパルスがマトリクス全体へ伝播する。
-   * 揺らめき・明滅の位相はすべて台ごとの twTs 基準: 台3 の電球だけが
-   * 「世界の瞬き」で凍る時計を使い (クライマックス中は全台)、他台は
-   * 生きた時計。台3 では凍結の間は反応系の瞬きも止まる。
-   * 台6 の電球には基礎拍 (1 秒ごとの小さな明滅) が乗る。 */
+   * 揺らめき・明滅の位相はすべて生きた時計 (twTs) 基準。
+   * これに加えて、各台の電球には自台の拍子パターン (台別拍子) の
+   * 明滅が乗る (bulbCore の pat 項)。 */
   function zoneSenseAt(z, t) {
     if (sensor.demo) { var d0 = demoSignal(z, t); return { motion: d0.motion, cx: d0.cx }; }
     if (isPanel && z === panel) return { motion: sensor.motion, cx: sensor.cx };
@@ -5481,14 +5455,15 @@ function makeInteractive(env) {
     var slowLift = (P.inClimax ? 0.13 : 0.08) * Math.max(0, 1 - Math.abs(bvx - P.slowX) / (zoneStep() * AURORA_HW_PANELS));
     var rt = bulbReact(bvx, bi, P.twTs, P.rc);
     var twkE = locked ? twk : clamp(0.5 + (twk - 0.5) * rt.depth, -0.2, 1.25);
-    // 台6 の基礎拍: 1 秒ごとの小さな明滅 (通常時は目立たない振幅)
-    var beat = (z === DIS_BASE_PANEL) ? baseBeatAt(P.elapsedS) : 0;
+    // 台別拍子パターン: 自台のパターンの明滅 (常時うっすら、全面
+    // フラッシュにはならない控えめな振幅)。全台の電球に同じ値が乗る。
+    var pat = patternGlow(z, P.plan, P.elapsedS);
     var on = (0.30 + 0.55 * twkE + P.act * 0.75 + P.rc.bustleV * 0.15 + slowLift +
-              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.085 * beat) * P.bright;
-    var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7)) * (1 + 0.02 * beat);
-    var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu + 0.05 * beat);
+              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.16 * pat) * P.bright;
+    var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7)) * (1 + 0.04 * pat);
+    var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu + 0.10 * pat);
     return { on: on, twk: twk, twkE: twkE, radMul: radMul, glowMul: glowMul,
-             isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift, beat: beat };
+             isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift, pat: pat };
   }
   // 検証用: 時刻 t における電球 gidx の状態を、描画と同じ計算で返す
   function bulbProbe(gidx, t) {
@@ -5498,14 +5473,11 @@ function makeInteractive(env) {
     var plan = dissonancePlan(info);
     var ch = slotChar(info), ph = phaseAt(info);
     var elapsedS = info.elapsed / 1000;
-    var blinkStart = blinkStartAt(plan, elapsedS);
     var slotDurS = (info.end - info.start) / 1000;
     var aurora = auroraBandAt(plan, elapsedS, slotDurS);
     var z = Math.floor(gidx / 24);
-    // 瞬きの凍結時計は台3 (とクライマックス中の全台) の電球だけに使う
-    var cStart0 = climaxStartAt(plan, elapsedS);
-    var twTs = ((z === DIS_PANEL.blink || cStart0 >= 0) && blinkStart >= 0)
-      ? (info.start + blinkStart * 1000) / 1000 : t / 1000;
+    var twTs = t / 1000;
+    var pa = patternAccentAt(z, plan, elapsedS);
     var bvx = z * zoneStep() + zoneSpan() * ((gidx % 8) + 0.5) / 8;
     var zs = zoneSenseAt(z, t);
     var rc = { slowX: aurora.cx, claps: activeClapsAt(t), vw: viewWidth(), bustleV: bustle,
@@ -5517,12 +5489,12 @@ function makeInteractive(env) {
       cStart: cStart, elapsedS: elapsedS, slowX: aurora.cx, act: E[z], bright: bright, rc: rc });
     return { on: core.on, twk: core.twk, twkE: core.twkE, depth: core.rt.depth, agit: core.rt.agit,
              shim: core.rt.shim, wf: core.rt.wf, pu: core.rt.pu, L: core.rt.L,
-             proxBand: core.rt.proxBand, blink: blinkStart >= 0, twTs: twTs, beat: core.beat || 0,
-             zone: z, act: E[z], bustle: bustle };
+             proxBand: core.rt.proxBand, twTs: twTs, pat: core.pat, patAccent: pa.accent,
+             patPos: pa.pos, patBeat: pa.beat, zone: z, act: E[z], bustle: bustle };
   }
 
   /* 電球のガーランド (ゾーンごとに 3 段) */
-  function drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS, twTsFrozen) {
+  function drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS) {
     var rows = [0.30, 0.43, 0.56];
     var seasonRich = 0.55 + 0.45 * sP;
     // クライマックス窓: 常駐型の違和感がその間だけ際立つ
@@ -5539,9 +5511,7 @@ function makeInteractive(env) {
       var zs = zoneSenseAt(z, t);
       rc.zm = clamp(zs.motion * 1.6, 0, 1);
       rc.cvx = z * zoneStep() + zs.cx * zoneSpan();
-      // 瞬きの時計は台ごとに選ぶ: 台3 (とクライマックス中の全台) は凍結時計、
-      // それ以外は生きた時計。反応系 (bulbReact) も同じ時計で計算される。
-      var zTwTs = (z === DIS_PANEL.blink || inClimax) ? twTsFrozen : twTs;
+
       for (var r = 0; r < rows.length; r++) {
         var baseY = H * rows[r];
         var sag = H * 0.038;
@@ -5562,7 +5532,7 @@ function makeInteractive(env) {
           var bx = x0 + span * uu;
           var by = baseY + sag * Math.sin(Math.PI * uu) + H * 0.012;
           var gidx = (z * 3 + r) * 8 + b;
-          var core = bulbCore(gidx, bx + off, z, { twTs: zTwTs, ph: ph, plan: plan,
+          var core = bulbCore(gidx, bx + off, z, { twTs: twTs, ph: ph, plan: plan,
             inClimax: inClimax, cStart: cStart, elapsedS: elapsedS, slowX: slowX,
             act: act, bright: bright, rc: rc });
           var col = core.isWhite ? [255, 244, 224] : bulbColor(core.bi + Math.floor(rnd(seed + core.bi) * 3), ch, seasonRich);
@@ -5778,13 +5748,8 @@ function makeInteractive(env) {
       ' offset=' + Math.round(env.clockOffset()) + 'ms rtt=' + env.lastRtt() + 'ms\n' +
       'odd bulb#' + plan.oddBulb + ' white=' + plan.whiteCount + ' fall=' + plan.fallSteam +
       ' aurora=' + (plan.slowDir > 0 ? 'L>R' : 'R>L') + ' (2.5 panels, resident)\n' +
-      'periods blink=' + (DIS_PERIODS.blink * DIS_TICK_S) + 's fall=' + (DIS_PERIODS.fall * DIS_TICK_S) +
-      's late=' + (DIS_PERIODS.late * DIS_TICK_S) + 's detune=' + (DIS_PERIODS.detune * DIS_TICK_S) +
-      's minor=' + (DIS_PERIODS.minor * DIS_TICK_S) + 's loop=' + DIS_LOOP_S + 's phase=' + plan.phase +
-      's assign fall:P1 late:P2 blink:P3 detune:P4 minor:P5 base:P6\n' +
-      'next blink@' + disNext(plan, 'blink', elapsedNow) + 's fall@' + disNext(plan, 'fall', elapsedNow) +
-      's late@' + disNext(plan, 'late', elapsedNow) + 's detune@' + disNext(plan, 'detune', elapsedNow) +
-      's minor@' + disNext(plan, 'minor', elapsedNow) + 's\n' +
+      'meter P1=2 P2=3 P3=4 P4=5 P5=6 P6=7 beats (bulbs + music box) loop=' + PAT_LOOP_S +
+      's phase=' + plan.phase + 's beat=' + Math.floor(elapsedNow - plan.phase) + '\n' +
       'CLIMAX at ' + plan.climaxSecs.join('s ') + 's next=' + ncStr;
   }
 
@@ -5800,19 +5765,14 @@ function makeInteractive(env) {
       rareEvents: rareEvents,
       motifFor: motifFor,
       dissonancePlan: dissonancePlan,
-      disArmed: disArmed,
-      disSecs: disSecs,
-      disLastFire: disLastFire,
-      blinkStartAt: blinkStartAt,
       climaxStartAt: climaxStartAt,
-      fallExtraAt: fallExtraAt,
-      disPanel: DIS_PANEL,
-      baseBeatAt: baseBeatAt,
-      fallSteamX: fallSteamX,
-      disPeriods: DIS_PERIODS,
-      disCounts: DIS_COUNTS,
-      disBeats: DIS_BEATS,
-      disLoop: DIS_LOOP_S,
+      patternAccentAt: patternAccentAt,
+      patternGlow: patternGlow,
+      strongCountAt: strongCountAt,
+      patBeats: PAT_BEATS,
+      patAccents: PAT_ACCENTS,
+      patLoop: PAT_LOOP_S,
+      mbFreq: MB_FREQ,
       auroraBandAt: auroraBandAt,
       clapAnalyze: clapAnalyze,
       bulbProbe: bulbProbe,
@@ -5829,8 +5789,7 @@ function makeInteractive(env) {
           audioLive: audio.live, engagement: engagement,
           finaleOn: finaleOn, bustle: bustle, waves: waves.length,
           flashes: flashes.length,
-          armLateUntil: armLateUntil, armDetuneUntil: armDetuneUntil,
-          armMinorUntil: armMinorUntil, curElapsed: curElapsed,
+          lastPatBeat: lastPatBeat, curElapsed: curElapsed,
           planPhase: curPlan ? curPlan.phase : -1
         };
       }
