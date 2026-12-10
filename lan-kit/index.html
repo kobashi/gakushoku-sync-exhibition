@@ -4516,16 +4516,16 @@ function makeInteractive(env) {
   // (拍数 n) では、(LED番号 - 1) mod n = idx mod n が現在の拍位置
   // pos と一致する LED 群だけが、その拍位置のアクセントの強さで
   // 光る。それ以外の LED にはパターン項は乗らない (ステップ
-  // シーケンサ状)。明滅の形 (ピークと減衰) は patternGlow とほぼ
-  // 同じだが、LED 項では拍子をはっきり感じ取れるよう 2 点変える:
-  // (a) 弱拍のピークを 0.34 -> 0.48 に上げ、減衰も k=2.6 -> 2.0 に
-  // 緩める (弱拍が瞬きノイズに埋もれないように)。(b) 強拍の一致
-  // ボーナスは付けない (LED の明滅は自台のパターンだけで決まる。
-  // 他チャンネルの一致連動は従来どおり)。
+  // シーケンサ状)。ピーク設計は「全位置がしっかり光る土台 + 強拍の
+  // 上乗せ」: 強弱に関係なく、担当 LED は自分のタイミングでしっかり
+  // 光り (弱でも 0.85)、強拍ではさらに強く光る (強 1.25 / 中 1.00 /
+  // 弱 0.85)。減衰は 強 k=1.5 / 中・弱 k=2.0。強拍の一致ボーナスは
+  // 付けない (LED の明滅は自台のパターンだけで決まる。他チャンネルの
+  // 一致連動は従来どおり)。
   function ledPatternGlow(idx, z, plan, elapsedS) {
     var pa = patternAccentAt(z, plan, elapsedS);
     if (idx % PAT_BEATS[z] !== pa.pos) return 0;
-    var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : 0.48;
+    var peak = pa.accent === 2 ? 1.25 : pa.accent === 1 ? 1.00 : 0.85;
     var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : 2.0;
     return peak * Math.pow(1 - pa.u, k);
   }
@@ -4838,8 +4838,9 @@ function makeInteractive(env) {
   // では全台分を半分の音量で)。間引きは周期単位: 鳴らすと決まった
   // 周期では強・中・弱の全音が欠けずに鳴り、鳴らさない周期は周期
   // まるごと無音 (弱拍だけが落ちて強・弱の形が崩れないように)。
-  // 弱拍は強との対比を保ちつつ、食堂の環境音でも聞き取れる音量に
-  // してある (強 0.15 / 中 0.10 / 弱 0.08、減衰は 2.4 / 1.5 / 1.1 秒)。
+  // 音量と減衰は 強 0.15 / 2.4 秒、中 0.10 / 1.5 秒、弱 0.05 / 0.9 秒。
+  // 弱拍の音は意図的にさらに弱くし、強との対比を音側では際立たせる
+  // (LED 側は逆に、全位置がしっかり光る土台 + 強拍の上乗せにしてある)。
   // クライマックス直前 (拍 0 の手前 PAT_PRE_CLIMAX_S 拍 = 30 秒) は
   // 間引きを無効化し、その区間の拍は周期のオン・オフに関係なく鳴る。
   // 導入フレーズの間 (elapsed < 6 秒) と、取りこぼした古い拍は鳴らさない。
@@ -4856,8 +4857,8 @@ function makeInteractive(env) {
       var cyc = Math.floor(beatIdx / per);
       var preCx = beatIdx >= -PAT_PRE_CLIMAX_S && beatIdx < 0;
       if (!preCx && !patternCycleOn(z, seed, cyc)) continue;
-      var vol = (acc === 2 ? 0.15 : acc === 1 ? 0.10 : 0.08) * (isPanel ? 1 : 0.5);
-      var dec = acc === 2 ? 2.4 : acc === 1 ? 1.5 : 1.1;
+      var vol = (acc === 2 ? 0.15 : acc === 1 ? 0.10 : 0.05) * (isPanel ? 1 : 0.5);
+      var dec = acc === 2 ? 2.4 : acc === 1 ? 1.5 : 0.9;
       musicBox(MB_FREQ[z], vol, 0, dec);
     }
   }
