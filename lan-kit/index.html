@@ -4516,16 +4516,18 @@ function makeInteractive(env) {
   // (拍数 n) では、(LED番号 - 1) mod n = idx mod n が現在の拍位置
   // pos と一致する LED 群だけが、その拍位置のアクセントの強さで
   // 光る。それ以外の LED にはパターン項は乗らない (ステップ
-  // シーケンサ状)。明滅の形 (ピークと減衰) と強拍の一致ボーナスは
-  // patternGlow と同じ。
+  // シーケンサ状)。明滅の形 (ピークと減衰) は patternGlow とほぼ
+  // 同じだが、LED 項では拍子をはっきり感じ取れるよう 2 点変える:
+  // (a) 弱拍のピークを 0.34 -> 0.48 に上げ、減衰も k=2.6 -> 2.0 に
+  // 緩める (弱拍が瞬きノイズに埋もれないように)。(b) 強拍の一致
+  // ボーナスは付けない (LED の明滅は自台のパターンだけで決まる。
+  // 他チャンネルの一致連動は従来どおり)。
   function ledPatternGlow(idx, z, plan, elapsedS) {
     var pa = patternAccentAt(z, plan, elapsedS);
     if (idx % PAT_BEATS[z] !== pa.pos) return 0;
-    var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : 0.34;
-    var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : 2.6;
-    var g = peak * Math.pow(1 - pa.u, k);
-    var sc = strongCountAt(plan, elapsedS);
-    return g * (1 + 0.16 * Math.max(0, sc - 1));
+    var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : 0.48;
+    var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : 2.0;
+    return peak * Math.pow(1 - pa.u, k);
   }
   // elapsedS がクライマックス窓 [c, c+6) 内なら窓の開始秒、なければ -1
   function climaxStartAt(plan, elapsedS) {
@@ -5598,10 +5600,11 @@ function makeInteractive(env) {
     var rt = bulbReact(bvx, bi, P.twTs, P.rc);
     var twkE = locked ? twk : clamp(0.5 + (twk - 0.5) * rt.depth, -0.2, 1.25);
     // 台別拍子パターン: この LED の剰余グループが現在の拍位置の
-    // 担当のときだけ、自台パターンの明滅が乗る (控えめな振幅)。
+    // 担当のときだけ、自台パターンの明滅が乗る。係数 0.30 は、
+    // 弱拍まで瞬きノイズに埋もれず感じ取れるよう大きめに取ってある。
     var pat = ledPatternGlow(idx, z, P.plan, P.elapsedS);
     var on = (0.30 + 0.55 * twkE + P.act * 0.75 + P.rc.bustleV * 0.15 + slowLift +
-              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.16 * pat) * P.bright;
+              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.30 * pat) * P.bright;
     var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7)) * (1 + 0.04 * pat);
     var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu + 0.10 * pat);
     return { on: on, twk: twk, twkE: twkE, radMul: radMul, glowMul: glowMul,
