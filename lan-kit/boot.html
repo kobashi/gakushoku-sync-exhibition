@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>展示を準備しています</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #0b0e1a;
+    color: #cfd6e4;
+    font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif;
+  }
+  .wrap {
+    height: 100%;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+  }
+  .msg { font-size: 20px; letter-spacing: 0.2em; }
+  .dots { margin-top: 18px; font-size: 14px; color: #6b7390; }
+  .dots span {
+    display: inline-block; width: 7px; height: 7px; margin: 0 5px;
+    border-radius: 50%; background: #8fa3c8;
+    animation: pulse 1.6s infinite ease-in-out;
+  }
+  .dots span:nth-child(2) { animation-delay: 0.25s; }
+  .dots span:nth-child(3) { animation-delay: 0.5s; }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.25; }
+    50% { opacity: 1; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="msg">展示を準備しています</div>
+  <div class="dots"><span></span><span></span><span></span></div>
+</div>
+<script>
+"use strict";
+/* ============================================================
+ * ■ 設定：移動先はここだけ変更する
+ * TARGET    … サーバ応答後に移動する展示ページ（この台の URL）
+ * CHECK_URL … 到達確認に使う URL（サーバの /time）
+ * ============================================================ */
+var TARGET    = "http://192.168.211.4:8000/?panel=1&bezel=80";
+var CHECK_URL = "http://192.168.211.4:8000/time";
+var INTERVAL_MS = 2000;   /* 確認の間隔 */
+var TIMEOUT_MS  = 1500;   /* 1回の確認の待ち上限 */
+
+/* file:// から http への確認は CORS の応答ヘッダが無いと
+ * 「届いているのに失敗」と判定されてしまうため、mode: "no-cors" で
+ * 「応答が返ったかどうか」だけを見る。応答があれば resolve、
+ * 接続できなければ reject される。 */
+var checking = false;
+function check() {
+  if (checking) return;
+  checking = true;
+  var done = false;
+  var timer = setTimeout(function () {
+    if (!done) { done = true; checking = false; }
+  }, TIMEOUT_MS);
+  fetch(CHECK_URL + "?boot=" + Date.now(), { mode: "no-cors", cache: "no-store" })
+    .then(function () {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      location.replace(TARGET);
+    })
+    .catch(function () {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      checking = false;
+    });
+}
+setInterval(check, INTERVAL_MS);
+check();
+</script>
+</body>
+</html>
