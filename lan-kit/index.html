@@ -4885,12 +4885,17 @@ function makeInteractive(env) {
   }
   /* ---------- 環境音パッドの抑揚 (通低音の改善) ----------
    * 一定音量で鳴らしっぱなしの低音は耳障りなため、音量と音色に
-   * 緩やかな抑揚を持たせる。抑揚の位相は絶対時刻 (サーバ時刻) の
+   * 緩やかな抑揚を持たせる。抑揚は絶対時刻 (サーバ時刻) と枠情報の
    * 純粋関数で決めるため 6 台で揃う。ざわめき (bustle) は位相では
    * なく深さにだけ効かせる (位相は時刻で決めるのが約束)。
    * - 呼吸: 90 秒周期で満ち引きし、周期の後半には休息 (ほぼ無音)
    *   の区間を必ず入れる。低音が鳴り続ける状態を作らない。
-   * - 呼吸ごとの深さも 7 分周期で変え、毎回同じ満ち引きにしない。
+   * - 呼吸の深さは拍子パターンの時計に連動する (padDepthAt): 深さの
+   *   変調周期はパターンの全一致周期 (420 秒) と同じで、位相は枠の
+   *   位相 φ に同期し、深さのピークがクライマックスの瞬間に来る。
+   *   クライマックス前後 ±30 秒 (オルゴールの間引き無効化区間と
+   *   同じ幅) は深さに緩やかな盛り上がりが乗り、ピークへ収束して
+   *   から落ち着く。拍ごとに低音を打つような連動は入れない。
    * - ローパスも約 130 秒周期で緩やかに開閉する (位相は音量とずらす)。
    * - 根音のデチューン複製 (約 +7 セント) とのうなりで音色も動く。
    * - 枠の位相 (導入・余韻は控えめ) と和音進行で根音は移り変わる。
@@ -4899,6 +4904,21 @@ function makeInteractive(env) {
   var PAD_SWELL_S = 90;       // 呼吸 (満ち引き) の周期 [秒]
   var PAD_REST_FROM = 0.74;   // 周期のこの割合以降は休息 (ほぼ無音)
   var PAD_DETUNE = 1.004;     // 根音のデチューン複製 (約 +7 セント)
+  var PAD_CX_BOOST = 0.30;    // クライマックス前後の深さの盛り上がり (最大 +30%)
+  // パッドの深さ (純粋関数)。rel = クライマックス (elapsed = φ) から
+  // の秒数。基本の深さは 420 秒周期の余弦で rel = 0 で最大 (1.0)、
+  // rel = ±210 で最小 (0.72) になる (従来の深さの範囲と同じ)。
+  // |rel| < PAT_PRE_CLIMAX_S (30 秒) では余弦窓の盛り上がりが乗り、
+  // rel = 0 で最大になる (前で単調に増え、後で単調に減る)。
+  function padDepthAt(elapsedS, plan) {
+    var rel = elapsedS - plan.phase;
+    var depth = 0.72 + 0.28 * (0.5 + 0.5 * Math.cos(2 * Math.PI * rel / PAT_LOOP_S));
+    if (rel > -PAT_PRE_CLIMAX_S && rel < PAT_PRE_CLIMAX_S) {
+      var shape = 0.5 + 0.5 * Math.cos(Math.PI * rel / PAT_PRE_CLIMAX_S);
+      depth *= 1 + PAD_CX_BOOST * shape;
+    }
+    return depth;
+  }
   function padEnvAt(tAbs, info, bustle01) {
     var ph = phaseAt(info);
     var phaseGain = [0.55, 0.80, 1.00, 1.00, 0.50][ph.idx];
@@ -4909,8 +4929,9 @@ function makeInteractive(env) {
     else if (u < 0.55) s = 0.88 + 0.12 * Math.sin(Math.PI * (u - 0.20) / 0.35);
     else if (u < PAD_REST_FROM) s = 0.88 * (1 - smooth((u - 0.55) / (PAD_REST_FROM - 0.55)));
     else s = 0;
-    var depth = 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(2 * Math.PI * tS / 420 + 1.7));
-    var lively = 0.85 + 0.30 * clamp(bustle01 || 0, 0, 1);
+    var elapsedS = (info && info.start) ? (tAbs - info.start) / 1000 : 0;
+    var depth = padDepthAt(elapsedS, dissonancePlan(info));
+    var lively = 0.85 + 0.30 * clamp(bustle01 || 0, 1);
     var v = PAD_MAX * phaseGain * depth * s * lively;
     return v < 0 ? 0 : (v > PAD_MAX ? PAD_MAX : v);
   }
@@ -5281,6 +5302,35 @@ function makeInteractive(env) {
     var cx = (plan.slowDir > 0 ? p : 1 - p) * vw;
     return { cx: cx, hw: zoneStep() * AURORA_HW_PANELS, panels: 2 * AURORA_HW_PANELS };
   }
+  var AURORA_AGREE_GAIN = 0.09;  // 強拍 1 台ぶんの帯の明るさ上乗せ
+  var AURORA_CX_BOOST = 0.30;    // クライマックス前後の帯の盛り上がり (最大 +30%)
+  // 常駐オーロラ帯の拍子連動 (純粋関数)。帯そのものの流れ・幅・色は
+  // 従来どおり絶対時刻ベースで、ここで決めるのは明るさ m とうねりの
+  // 振幅倍率 wob だけ。
+  // - 強拍の一致度: 全台の強拍パルス (拍頭で 1、拍内で減衰) の合計
+  //   agree (0..6) に比例して帯が少し明るくなる。拍頭では agree が
+  //   ちょうど強拍一致数と一致する。パルス状の減衰でつなぐため、
+  //   拍ごとの点滅にはならず「ゆっくりした光」の性格を保つ。
+  // - クライマックス直前 30 秒 (パッド・オルゴールと同じ窓) では
+  //   余弦窓の盛り上がりが乗り、rel = 0 で agree = 6 と合わせて
+  //   最大になる (m の最大は約 2.0、従来のクライマックス窓の
+  //   一律 1.7 倍をこの関数に統合した)。
+  function auroraGlowAt(plan, elapsedS) {
+    var agree = 0;
+    for (var z = 0; z < PANELS; z++) {
+      var pa = patternAccentAt(z, plan, elapsedS);
+      if (pa.accent === 2) agree += Math.pow(1 - pa.u, 1.5);
+    }
+    var m = 1 + AURORA_AGREE_GAIN * agree;
+    var wob = 1 + 0.05 * agree;
+    var rel = elapsedS - plan.phase;
+    if (rel > -PAT_PRE_CLIMAX_S && rel < PAT_PRE_CLIMAX_S) {
+      var shape = 0.5 + 0.5 * Math.cos(Math.PI * rel / PAT_PRE_CLIMAX_S);
+      m *= 1 + AURORA_CX_BOOST * shape;
+      wob *= 1 + 0.18 * shape;
+    }
+    return { m: m, wob: wob, agree: agree };
+  }
   // カーテン上端の高さ (仮想座標 x と絶対時刻 ts の純粋関数)
   function auroraTopY(x, ts, yBase, wob) {
     return yBase + wob * (Math.sin(x * 0.0040 + ts * 0.21) * 0.6 +
@@ -5394,9 +5444,12 @@ function makeInteractive(env) {
     }
 
     // オーロラ帯 (常駐): 2.5 台分幅のカーテンが枠の間ゆっくり横断する。
-    // クライマックスの間だけ少し際立つ (常駐型のクライマックス参加)。
-    var auroraA = 0.13 * bright * (climaxStartAt(plan, elapsedS) >= 0 ? 1.7 : 1);
-    drawAuroraBand(aurora.cx, aurora.hw, H * 0.10, H * 0.68, auroraA, ts, off, H * 0.045);
+    // 明るさとうねりは拍子パターンの強拍一致度とクライマックスに
+    // 連動する (auroraGlowAt: 一致が多い拍ほど少し明るく、クライ
+    // マックスで最も目立つ)。
+    var auroraGlow = auroraGlowAt(plan, elapsedS);
+    var auroraA = 0.13 * bright * auroraGlow.m;
+    drawAuroraBand(aurora.cx, aurora.hw, H * 0.10, H * 0.68, auroraA, ts, off, H * 0.045 * auroraGlow.wob);
 
     drawSteam(t, ch, ph, theme, vw, off, bright, plan, elapsedS);
     drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS);
@@ -5410,7 +5463,21 @@ function makeInteractive(env) {
 
   function rgbOf(c) { return 'rgb(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ')'; }
 
-  /* 湯気: 下辺から立ちのぼる柔らかい光の粒子 */
+  var STEAM_BEAT_BOOST = 0.45;   // 自台の強拍での湯気の湧き上がり上乗せ (最大 +45%)
+  // 湯気の拍子連動 (純粋関数)。台 z の強拍の拍頭で最大、拍内で減衰
+  // するパルスを返す。中・弱拍と他台の拍では 0 (基礎量のみ)。
+  // 基礎量は従来どおり ざわめき (bustle) と位相・テーマで決まり、
+  // ここで決めるのは強拍に乗る控えめな上乗せだけ。
+  function steamBeatAt(z, plan, elapsedS) {
+    var pa = patternAccentAt(z, plan, elapsedS);
+    if (pa.accent !== 2) return 0;
+    return STEAM_BEAT_BOOST * Math.pow(1 - pa.u, 1.5);
+  }
+
+  /* 湯気: 下辺から立ちのぼる柔らかい光の粒子。
+   * 立ちのぼる粒は、その粒のあるゾーンの台の強拍に合わせて少し
+   * 湧き上がる (steamBeatAt: 透明度と大きさに上乗せ)。落ちる粒
+   * (常駐分) には連動を乗せない。 */
   function drawSteam(t, ch, ph, theme, vw, off, bright, plan, elapsedS) {
     var ts = t / 1000;
     // 落ちる粒: 常駐分のみ (粒数は枠ごとに決まる)。範囲は全台。
@@ -5427,9 +5494,16 @@ function makeInteractive(env) {
       var bx = rnd(sd + 2) * vw + Math.sin(ts * 0.24 + sd) * vw * 0.012;
       var lx = bx - off;
       if (lx < -90 || lx > W + 90) continue;
+      // 立ちのぼる粒だけ、そのゾーンの台の強拍で湧き上がりを強める
+      var beatBoost = 0;
+      if (!falling) {
+        var zi = Math.floor(bx / zoneStep());
+        if (zi < 0) zi = 0; else if (zi >= PANELS) zi = PANELS - 1;
+        beatBoost = steamBeatAt(zi, plan, elapsedS);
+      }
       var y = falling ? H * (0.30 + ph1 * 0.52) : H * (1.0 - ph1 * 0.55);
-      var size = (34 + rnd(sd + 3) * 66) * (0.7 + ph1 * 0.9) * (falling ? 0.55 : 1);
-      var a = Math.sin(Math.PI * ph1) * 0.16 * clamp(amount, 0, 1.4) * bright * (falling ? 0.8 : 1);
+      var size = (34 + rnd(sd + 3) * 66) * (0.7 + ph1 * 0.9) * (falling ? 0.55 : 1) * (1 + 0.3 * beatBoost);
+      var a = Math.sin(Math.PI * ph1) * 0.16 * clamp(amount, 0, 1.4) * bright * (falling ? 0.8 : 1) * (1 + beatBoost);
       if (a <= 0.004) continue;
       ctx.globalAlpha = a;
       ctx.drawImage(steamSprite, lx - size / 2 + Math.sin(ts * 0.5 + sd * 2) * 12 * ph1, y - size / 2, size, size);
@@ -5846,6 +5920,9 @@ function makeInteractive(env) {
       patLoop: PAT_LOOP_S,
       mbFreq: MB_FREQ,
       auroraBandAt: auroraBandAt,
+      auroraGlowAt: auroraGlowAt,
+      steamBeatAt: steamBeatAt,
+      steamBeatBoost: STEAM_BEAT_BOOST,
       clapAnalyze: clapAnalyze,
       bulbProbe: bulbProbe,
       zoneSenseAt: zoneSenseAt,
@@ -5853,6 +5930,9 @@ function makeInteractive(env) {
       zoneMotionTarget: zoneMotionTarget,
       activeClapsAt: activeClapsAt,
       padEnvAt: padEnvAt,
+      padDepthAt: padDepthAt,
+      padCxBoost: PAD_CX_BOOST,
+      patPreClimaxS: PAT_PRE_CLIMAX_S,
       padFilterAt: padFilterAt,
       padMax: PAD_MAX,
       state: function () {
