@@ -4385,9 +4385,14 @@ function makeInteractive(env) {
    *   台4: 5 拍 — 強・弱・強・弱・弱 (2+3)
    *   台5: 6 拍 — 強・弱・弱・中・弱・弱 (3+3)
    *   台6: 7 拍 — 強・弱・強・弱・強・弱・弱 (2+2+3)
-   * 映像: その台の電球群が自台のパターンで明滅する (強 = 明るい
-   * 閃光、弱 = 淡い光、中 = その中間。常時うっすら効かせ、複数の
-   * 台の強拍が重なる箇所では少し目立たせる)。
+   * 映像: 各台の LED マトリクス (14 行 × 30 列 = 420 個/台) が
+   * 自台のパターンで明滅する。各 LED は台ごとの通し番号 1〜420
+   * (行優先) を持ち、(番号 - 1) をその台の拍数で割った剰余が
+   * 現在の拍位置と一致する LED 群だけが、その拍位置のアクセント
+   * の強さで光る (ステップシーケンサ状の可視化)。420 は拍数
+   * 2〜7 のどれでも割り切れるため、どの台でも各拍位置の担当は
+   * ちょうど 420/n 個で均等になる。複数の台の強拍が重なる箇所
+   * では少し目立たせる。
    * 音: 周期パターン専用のオルゴール音色 (ハンドベルとは別) で、
    * 各台が自台のパターンを自台の音程で鳴らす (強 = 大きめ + 余韻
    * 長め、弱 = 小さく短く)。間引きは周期単位 (鳴らす周期では
@@ -4404,17 +4409,24 @@ function makeInteractive(env) {
    * 390 秒) にシードで置き、クライマックスは各枠ちょうど 1 回に
    * 保つ。クライマックスでは全台が同時に強拍を打ち、従来の
    * 合唱フレーズ (ハンドベル) も鳴る。
-   * 常駐型 (ズレ電球 / 白電球カウントダウン / オーロラ帯) は
+   * 常駐型 (ズレ LED / 白 LED のアドベント割合 / オーロラ帯) は
    * クライマックスの 6 秒間だけ際立つ形で参加する。 */
-  var TOTAL_BULBS = PANELS * 3 * 8;
+  /* ---------- LED マトリクス (各台 14 行 × 30 列 = 420 個) ----------
+   * LED 番号は台ごとの通し番号 1〜420 (行優先: 1 = 左上、30 = 1 行目
+   * の右端、31 = 2 行目の左端、…、420 = 右下)。内部の添字 idx は
+   * 0 始まりで、番号 = idx + 1、行 = floor(idx / 30)、列 = idx % 30。 */
+  var LED_ROWS = 14, LED_COLS = 30;
+  var TOTAL_LEDS = LED_ROWS * LED_COLS;   // 420 (2〜7 の最小公倍数でもある)
+  var LED_TOP = 0.14, LED_BOT = 0.66;     // グリッドの縦範囲 (画面高に対する比)
   var whiteRank = null;
+  // 白 LED の並び順: 420 と互いに素な歩幅で巡回させる決定的順位。
+  // rank < k の LED 集合は、どの k でもグリッド全体にほぼ均等に
+  // 散る (アドベント割合で白の個数が変わっても偏りが出ない)。
+  var LED_WHITE_STRIDE = 331;
   function ensureWhiteRank() {
     if (whiteRank) return;
-    var order = [], i;
-    for (i = 0; i < TOTAL_BULBS; i++) order.push(i);
-    order.sort(function (a, b) { return rnd(777 + a) - rnd(777 + b); });
-    whiteRank = new Array(TOTAL_BULBS);
-    for (i = 0; i < order.length; i++) whiteRank[order[i]] = i;
+    whiteRank = new Array(TOTAL_LEDS);
+    for (var i = 0; i < TOTAL_LEDS; i++) whiteRank[(i * LED_WHITE_STRIDE) % TOTAL_LEDS] = i;
   }
   var PAT_BEAT_S = 1;   // 1 拍 = 1 秒 (60 BPM)
   var PAT_LOOP_S = 420; // 全台の一致間隔 = LCM(2,3,4,5,6,7) 拍 = 420 拍 = 420 秒
@@ -4436,14 +4448,21 @@ function makeInteractive(env) {
     var seed = slotSeed(info);
     var d = new Date(info.start);
     var plan = {};
-    // ひとつだけ瞬きのリズムと色温度が違う電球 (位置は枠ごとに変わる)
-    plan.oddBulb = Math.floor(rnd(seed * 41 + 3) * TOTAL_BULBS) % TOTAL_BULBS;
+    // ひとつだけ瞬きのリズムと色温度が違う LED (位置は枠ごとに変わる)。
+    // 設置全体 (6 台 × 420 個) の中で 1 個だけ。値は全台通しの番号
+    // (0 始まり: 台 z の LED idx は z * 420 + idx)。
+    plan.oddBulb = Math.floor(rnd(seed * 41 + 3) * (TOTAL_LEDS * PANELS)) % (TOTAL_LEDS * PANELS);
     // 落ちる湯気の粒数 (常駐分)
     plan.fallSteam = 2 + Math.floor(rnd(seed * 47 + 1) * 3);
     // 枠の実効時間かけて横断する遅い波の向き
     plan.slowDir = rnd(seed * 61 + 1) > 0.5 ? 1 : -1;
-    // 白く灯る電球の数 = クリスマスまでの日数 (12/1 -> 25 個, 12/25 -> 1 個)
-    plan.whiteCount = (d.getMonth() === 11) ? (26 - d.getDate()) : 0;
+    // 白く灯る LED は「割合」で決める: 割合 = クリスマスまでの日数 / 144
+    // (旧マトリクス 24 個 × 6 台 = 144 を分母とする従来の定義を、個数
+    // ではなく割合として引き継いだもの)。各台の個数は 420 個に割合を
+    // 掛けて決まる (12/1 -> 25/144 ≈ 17.4% = 73 個/台、12/25 -> 1/144
+    // ≈ 0.7% = 3 個/台)。日が進むほど白の割合が減る関係は従来どおり。
+    plan.whiteFrac = (d.getMonth() === 11) ? (26 - d.getDate()) / 144 : 0;
+    plan.whiteCount = Math.round(plan.whiteFrac * TOTAL_LEDS);
     // 全台共通の位相 φ (枠ごとにシードで決まる)。
     // 全台のパターンは elapsed ≡ φ で拍頭 (強) が揃い、それが
     // クライマックス。全一致周期 (420 秒) は枠 (600〜690 秒) より
@@ -4487,6 +4506,21 @@ function makeInteractive(env) {
   // 複数の台の強拍が重なる箇所では少し目立たせる (クライマックスで最大)。
   function patternGlow(z, plan, elapsedS) {
     var pa = patternAccentAt(z, plan, elapsedS);
+    var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : 0.34;
+    var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : 2.6;
+    var g = peak * Math.pow(1 - pa.u, k);
+    var sc = strongCountAt(plan, elapsedS);
+    return g * (1 + 0.16 * Math.max(0, sc - 1));
+  }
+  // LED 1 個のパターン明滅 (純粋関数)。担当は剰余で決まる: 台 z
+  // (拍数 n) では、(LED番号 - 1) mod n = idx mod n が現在の拍位置
+  // pos と一致する LED 群だけが、その拍位置のアクセントの強さで
+  // 光る。それ以外の LED にはパターン項は乗らない (ステップ
+  // シーケンサ状)。明滅の形 (ピークと減衰) と強拍の一致ボーナスは
+  // patternGlow と同じ。
+  function ledPatternGlow(idx, z, plan, elapsedS) {
+    var pa = patternAccentAt(z, plan, elapsedS);
+    if (idx % PAT_BEATS[z] !== pa.pos) return 0;
     var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : 0.34;
     var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : 2.6;
     var g = peak * Math.pow(1 - pa.u, k);
@@ -5404,19 +5438,19 @@ function makeInteractive(env) {
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  /* ---------- 電球マトリクスの反応 (波・オーロラ帯・カメラ・ざわめき・拍手) ----------
+  /* ---------- LED マトリクスの反応 (波・オーロラ帯・カメラ・ざわめき・拍手) ----------
    * すべて絶対時刻と /sense の共有数値 (動き・重心・拍手) だけから決定的に
-   * 計算するので、同じ電球は全台で同じ明るさになる。
+   * 計算するので、同じ LED は全台で同じ明るさになる。
    * - 波/帯の通過: 拍手で立つ波 (地面のリングと同じ速さで広がる) と
-   *   オーロラ帯の近さに応じて電球がフレアし、明るさと見た目に小さな
-   *   揺らめきが乗る。帯から離れた電球は静かなまま。
+   *   オーロラ帯の近さに応じて LED がフレアし、明るさと見た目に小さな
+   *   揺らめきが乗る。帯から離れた LED は静かなまま。
    * - カメラ: 動きのある台では瞬きの深さと速い明滅の重なりが増し、
-   *   動きの重心に近い電球ほど強い。
-   * - ざわめき: 全体の瞬きの深さが bustle で深くなる (個別電球に効く)。
+   *   動きの重心に近い LED ほど強い。
+   * - ざわめき: 全体の瞬きの深さが bustle で深くなる (個別 LED に効く)。
    * - 拍手: 起点の台から瞬きのパルスがマトリクス全体へ伝播する。
    * 揺らめき・明滅の位相はすべて生きた時計 (twTs) 基準。
-   * これに加えて、各台の電球には自台の拍子パターン (台別拍子) の
-   * 明滅が乗る (bulbCore の pat 項)。 */
+   * これに加えて、各 LED には自台の拍子パターンの明滅が、剰余で
+   * 決まる担当グループ分だけ乗る (bulbCore の pat 項)。 */
   function zoneSenseAt(z, t) {
     if (sensor.demo) { var d0 = demoSignal(z, t); return { motion: d0.motion, cx: d0.cx }; }
     if (isPanel && z === panel) return { motion: sensor.motion, cx: sensor.cx };
@@ -5471,34 +5505,38 @@ function makeInteractive(env) {
     var wfShim = wf * (0.72 + 0.28 * Math.sin(twTs * 11 + bi * 1.93));
     return { depth: depth, agit: agit, shim: shim, wf: wf, wfShim: wfShim, pu: pu, L: L, proxBand: proxBand };
   }
-  // 電球1個の明るさと見た目の係数 (drawBulbs と検証フックで共用する純粋関数)
-  function bulbCore(gidx, bvx, z, P) {
-    var r = Math.floor((gidx % 24) / 8), b = gidx % 8;
-    var bi = z * 31 + r * 11 + b;
-    var isOdd = gidx === P.plan.oddBulb;
-    var isWhite = P.plan.whiteCount > 0 && whiteRank[gidx] < P.plan.whiteCount;
+  // LED 1 個の明るさと見た目の係数 (drawBulbs と検証フックで共用する純粋関数)。
+  // idx は台ごとの LED 添字 (0〜419)、z は台 (0 始まり)。
+  function bulbCore(idx, bvx, z, P) {
+    var row = Math.floor(idx / LED_COLS), col = idx % LED_COLS;
+    var gid = z * TOTAL_LEDS + idx;   // 設置全体での通し番号 (0 始まり)
+    var bi = gid * 131 + row * 7 + (col % 5);
+    var isOdd = gid === P.plan.oddBulb;
+    var isWhite = P.plan.whiteCount > 0 && whiteRank[idx] < P.plan.whiteCount;
     var twk = 0.5 + 0.5 * Math.sin(P.twTs * (0.8 + rnd(bi) * 1.6) * P.ph.def.twinkle * (isOdd ? (P.inClimax ? 0.76 : 0.83) : 1) + bi * 2.4 + (isOdd ? 1.1 : 0));
     var locked = false;
     if (isWhite && P.inClimax && P.elapsedS - P.cStart < 2.2) {
-      // クライマックス: カウントダウンの白電球がその瞬間だけ一斉に瞬く (従来どおり固定)
+      // クライマックス: アドベントの白 LED がその瞬間だけ一斉に瞬く (従来どおり固定)
       twk = 0.5 + 0.5 * Math.sin(Math.PI * (P.elapsedS - P.cStart) / 2.2);
       locked = true;
     }
     var slowLift = (P.inClimax ? 0.13 : 0.08) * Math.max(0, 1 - Math.abs(bvx - P.slowX) / (zoneStep() * AURORA_HW_PANELS));
     var rt = bulbReact(bvx, bi, P.twTs, P.rc);
     var twkE = locked ? twk : clamp(0.5 + (twk - 0.5) * rt.depth, -0.2, 1.25);
-    // 台別拍子パターン: 自台のパターンの明滅 (常時うっすら、全面
-    // フラッシュにはならない控えめな振幅)。全台の電球に同じ値が乗る。
-    var pat = patternGlow(z, P.plan, P.elapsedS);
+    // 台別拍子パターン: この LED の剰余グループが現在の拍位置の
+    // 担当のときだけ、自台パターンの明滅が乗る (控えめな振幅)。
+    var pat = ledPatternGlow(idx, z, P.plan, P.elapsedS);
     var on = (0.30 + 0.55 * twkE + P.act * 0.75 + P.rc.bustleV * 0.15 + slowLift +
               0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.16 * pat) * P.bright;
     var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7)) * (1 + 0.04 * pat);
     var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu + 0.10 * pat);
     return { on: on, twk: twk, twkE: twkE, radMul: radMul, glowMul: glowMul,
-             isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift, pat: pat };
+             isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift, pat: pat,
+             led: idx + 1, row: row, col: col, rem: idx % PAT_BEATS[z] };
   }
-  // 検証用: 時刻 t における電球 gidx の状態を、描画と同じ計算で返す
-  function bulbProbe(gidx, t) {
+  // 検証用: 時刻 t における台 z の LED idx (0〜419) の状態を、
+  // 描画と同じ計算で返す
+  function bulbProbe(z, idx, t) {
     var info = env.slotInfo(t);
     if (!info) return null;
     ensureWhiteRank();
@@ -5507,27 +5545,32 @@ function makeInteractive(env) {
     var elapsedS = info.elapsed / 1000;
     var slotDurS = (info.end - info.start) / 1000;
     var aurora = auroraBandAt(plan, elapsedS, slotDurS);
-    var z = Math.floor(gidx / 24);
     var twTs = t / 1000;
     var pa = patternAccentAt(z, plan, elapsedS);
-    var bvx = z * zoneStep() + zoneSpan() * ((gidx % 8) + 0.5) / 8;
+    var bvx = z * zoneStep() + zoneSpan() * ((idx % LED_COLS) + 0.5) / LED_COLS;
     var zs = zoneSenseAt(z, t);
     var rc = { slowX: aurora.cx, claps: activeClapsAt(t), vw: viewWidth(), bustleV: bustle,
                zm: clamp(zs.motion * 1.6, 0, 1), cvx: z * zoneStep() + zs.cx * zoneSpan() };
     rc.sig2 = 2 * Math.pow(rc.vw * 0.028, 2);
     var cStart = climaxStartAt(plan, elapsedS);
     var bright = ch.bright * ph.def.bright * (0.82 + 0.45 * bustle);
-    var core = bulbCore(gidx, bvx, z, { twTs: twTs, ph: ph, plan: plan, inClimax: cStart >= 0,
+    var core = bulbCore(idx, bvx, z, { twTs: twTs, ph: ph, plan: plan, inClimax: cStart >= 0,
       cStart: cStart, elapsedS: elapsedS, slowX: aurora.cx, act: E[z], bright: bright, rc: rc });
     return { on: core.on, twk: core.twk, twkE: core.twkE, depth: core.rt.depth, agit: core.rt.agit,
              shim: core.rt.shim, wf: core.rt.wf, pu: core.rt.pu, L: core.rt.L,
              proxBand: core.rt.proxBand, twTs: twTs, pat: core.pat, patAccent: pa.accent,
-             patPos: pa.pos, patBeat: pa.beat, zone: z, act: E[z], bustle: bustle };
+             patPos: pa.pos, patBeat: pa.beat, zone: z, act: E[z], bustle: bustle,
+             led: core.led, row: core.row, col: core.col, rem: core.rem,
+             isWhite: core.isWhite, isOdd: core.isOdd,
+             whiteCount: plan.whiteCount, whiteFrac: plan.whiteFrac };
   }
 
-  /* 電球のガーランド (ゾーンごとに 3 段) */
+  /* LED マトリクス (各台 14 行 × 30 列 = 420 個)。
+   * 負荷対策: グローは使い回しのスプライト (drawImage) で描き、
+   * 暗い LED はグローを省略して芯だけにする。芯の円も、明るい
+   * LED の中心ハイライトも必要最小限に留め、420 個/台でも
+   * 2012 年製 iMac で実用になる描画量に抑える。 */
   function drawBulbs(t, ch, ph, theme, seed, sP, vw, off, bright, groundY, twTs, plan, slowX, elapsedS) {
-    var rows = [0.30, 0.43, 0.56];
     var seasonRich = 0.55 + 0.45 * sP;
     // クライマックス窓: 常駐型の違和感がその間だけ際立つ
     var cStart = climaxStartAt(plan, elapsedS);
@@ -5544,43 +5587,33 @@ function makeInteractive(env) {
       rc.zm = clamp(zs.motion * 1.6, 0, 1);
       rc.cvx = z * zoneStep() + zs.cx * zoneSpan();
 
-      for (var r = 0; r < rows.length; r++) {
-        var baseY = H * rows[r];
-        var sag = H * 0.038;
-        // 紐
-        ctx.beginPath();
-        for (var k = 0; k <= 12; k++) {
-          var u = k / 12;
-          var px = x0 + span * u;
-          var py = baseY + sag * Math.sin(Math.PI * u);
-          if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-        ctx.strokeStyle = 'rgba(30,26,40,0.85)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        var nb = 8;
-        for (var b = 0; b < nb; b++) {
-          var uu = (b + 0.5) / nb;
-          var bx = x0 + span * uu;
-          var by = baseY + sag * Math.sin(Math.PI * uu) + H * 0.012;
-          var gidx = (z * 3 + r) * 8 + b;
-          var core = bulbCore(gidx, bx + off, z, { twTs: twTs, ph: ph, plan: plan,
+      for (var r = 0; r < LED_ROWS; r++) {
+        var by = H * (LED_TOP + (LED_BOT - LED_TOP) * (r / (LED_ROWS - 1)));
+        for (var j = 0; j < LED_COLS; j++) {
+          var idx = r * LED_COLS + j;
+          var bx = x0 + span * (j + 0.5) / LED_COLS;
+          var core = bulbCore(idx, bx + off, z, { twTs: twTs, ph: ph, plan: plan,
             inClimax: inClimax, cStart: cStart, elapsedS: elapsedS, slowX: slowX,
             act: act, bright: bright, rc: rc });
           var col = core.isWhite ? [255, 244, 224] : bulbColor(core.bi + Math.floor(rnd(seed + core.bi) * 3), ch, seasonRich);
           if (core.isOdd && !core.isWhite) col = mixc(col, [198, 218, 255], inClimax ? 0.52 : 0.38);
-          var gr = H * 0.030 * core.glowMul;
-          ctx.globalAlpha = clamp(core.on * 0.30, 0, 0.5);
-          ctx.drawImage(glowSprite, bx - gr, by - gr, gr * 2, gr * 2);
-          ctx.globalAlpha = 1;
+          var ga = clamp(core.on * 0.30, 0, 0.5);
+          if (ga > 0.02) {
+            var gr = H * 0.030 * core.glowMul;
+            ctx.globalAlpha = ga;
+            ctx.drawImage(glowSprite, bx - gr, by - gr, gr * 2, gr * 2);
+            ctx.globalAlpha = 1;
+          }
           ctx.fillStyle = rgba(col, clamp(0.35 + core.on * 0.6, 0, 1));
           ctx.beginPath();
           ctx.arc(bx, by, H * 0.0062 * core.radMul, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = 'rgba(255,255,255,' + clamp(core.on * 0.55, 0, 0.8).toFixed(3) + ')';
-          ctx.beginPath();
-          ctx.arc(bx, by, H * 0.0022, 0, Math.PI * 2);
-          ctx.fill();
+          if (core.on > 0.55) {
+            ctx.fillStyle = 'rgba(255,255,255,' + clamp(core.on * 0.55, 0, 0.8).toFixed(3) + ')';
+            ctx.beginPath();
+            ctx.arc(bx, by, H * 0.0022, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
     }
@@ -5778,7 +5811,8 @@ function makeInteractive(env) {
       'audio=' + (audio.live ? 'on' : 'off') + ' pad=' + padEnvAt(t, info, bustle).toFixed(3) +
       ' claps=' + sensor.clapSeq +
       ' offset=' + Math.round(env.clockOffset()) + 'ms rtt=' + env.lastRtt() + 'ms\n' +
-      'odd bulb#' + plan.oddBulb + ' white=' + plan.whiteCount + ' fall=' + plan.fallSteam +
+      'odd LED#' + (plan.oddBulb + 1) + ' (panel ' + (Math.floor(plan.oddBulb / TOTAL_LEDS) + 1) + ')' +
+      ' white=' + plan.whiteCount + '/420 (' + (plan.whiteFrac * 100).toFixed(1) + '%)' + ' fall=' + plan.fallSteam +
       ' aurora=' + (plan.slowDir > 0 ? 'L>R' : 'R>L') + ' (2.5 panels, resident)\n' +
       'meter P1=2 P2=3 P3=4 P4=5 P5=6 P6=7 beats (bulbs + music box) loop=' + PAT_LOOP_S +
       's phase=' + plan.phase + 's beat=' + Math.floor(elapsedNow - plan.phase) + '\n' +
@@ -5800,6 +5834,10 @@ function makeInteractive(env) {
       climaxStartAt: climaxStartAt,
       patternAccentAt: patternAccentAt,
       patternGlow: patternGlow,
+      ledPatternGlow: ledPatternGlow,
+      totalLeds: TOTAL_LEDS,
+      ledRows: LED_ROWS,
+      ledCols: LED_COLS,
       patternCycleOn: patternCycleOn,
       patCycleP: PAT_CYCLE_P,
       strongCountAt: strongCountAt,
