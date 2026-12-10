@@ -4418,6 +4418,11 @@ function makeInteractive(env) {
   var LED_ROWS = 14, LED_COLS = 30;
   var TOTAL_LEDS = LED_ROWS * LED_COLS;   // 420 (2〜7 の最小公倍数でもある)
   var LED_TOP = 0.14, LED_BOT = 0.66;     // グリッドの縦範囲 (画面高に対する比)
+  // 担当外 LED の土台ゲート: 自分のタイミング (剰余グループが現在の
+  // 拍位置と一致) でない LED は、土台成分 (定数 + 瞬き + ざわめき
+  // 基礎分) をこの倍率に落とし、担当グループとの明暗差をはっきり
+  // させる。反応成分とパターン項はゲートの対象外。
+  var LED_BASE_GATE = 0.35;
   var whiteRank = null;
   // 白 LED の並び順: 420 と互いに素な歩幅で巡回させる決定的順位。
   // rank < k の LED 集合は、どの k でもグリッド全体にほぼ均等に
@@ -4442,8 +4447,10 @@ function makeInteractive(env) {
     [2, 0, 0, 1, 0, 0],    // 台5: 6 拍 — 強・弱・弱・中・弱・弱 (3+3)
     [2, 0, 2, 0, 2, 0, 0]  // 台6: 7 拍 — 強・弱・強・弱・強・弱・弱 (2+2+3)
   ];
-  // オルゴールの台別音程 (C6 D6 E6 F6 G6 A6: ハンドベルより 1 オクターブ上)
-  var MB_FREQ = [1046.50, 1174.66, 1318.51, 1396.91, 1567.98, 1760.00];
+  // オルゴールの台別音程: C メジャーペンタトニック (台1=C6、台2=D6、
+  // 台3=E6、台4=G6、台5=A6、台6=C7 = 台1 のオクターブ上)。
+  // ハンドベルより 1 オクターブ上の音域で、周期パターン専用の音色。
+  var MB_FREQ = [1046.50, 1174.66, 1318.51, 1567.98, 1760.00, 2093.00];
   function dissonancePlan(info) {
     var seed = slotSeed(info);
     var d = new Date(info.start);
@@ -5527,7 +5534,10 @@ function makeInteractive(env) {
    * - 拍手: 起点の台から瞬きのパルスがマトリクス全体へ伝播する。
    * 揺らめき・明滅の位相はすべて生きた時計 (twTs) 基準。
    * これに加えて、各 LED には自台の拍子パターンの明滅が、剰余で
-   * 決まる担当グループ分だけ乗る (bulbCore の pat 項)。 */
+   * 決まる担当グループ分だけ乗る (bulbCore の pat 項)。さらに、
+   * 担当外の LED は土台成分 (定数 + 瞬き + ざわめき基礎分) に
+   * ゲートがかかって明確に落ち、自分のタイミングの LED 群との
+   * 明暗差がはっきりする (bulbCore の baseGate)。 */
   function zoneSenseAt(z, t) {
     if (sensor.demo) { var d0 = demoSignal(z, t); return { motion: d0.motion, cx: d0.cx }; }
     if (isPanel && z === panel) return { motion: sensor.motion, cx: sensor.cx };
@@ -5604,12 +5614,22 @@ function makeInteractive(env) {
     // 担当のときだけ、自台パターンの明滅が乗る。係数 0.30 は、
     // 弱拍まで瞬きノイズに埋もれず感じ取れるよう大きめに取ってある。
     var pat = ledPatternGlow(idx, z, P.plan, P.elapsedS);
-    var on = (0.30 + 0.55 * twkE + P.act * 0.75 + P.rc.bustleV * 0.15 + slowLift +
-              0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.30 * pat) * P.bright;
+    // 自分のタイミングかどうかで土台にゲートをかける: 担当外の LED は
+    // 土台 (定数 + 瞬き + ざわめき基礎分) を LED_BASE_GATE 倍に落とし、
+    // 担当グループとの明暗差をはっきりさせる。反応成分 (act / agit /
+    // 拍手の波 wfShim・パルス pu) とオーロラ帯の寄与 (slowLift / shim)
+    // はゲートの対象外で、従来どおり加算される。クライマックスで白
+    // LED が一斉に瞬く瞬間 (locked) はゲートを外し、白 LED が揃って
+    // 瞬く従来の見え方を保つ。
+    var mine = (idx % PAT_BEATS[z]) === patternAccentAt(z, P.plan, P.elapsedS).pos;
+    var baseGate = (mine || locked) ? 1 : LED_BASE_GATE;
+    var on = ((0.30 + 0.55 * twkE + P.rc.bustleV * 0.15) * baseGate + slowLift +
+              P.act * 0.75 + 0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.30 * pat) * P.bright;
     var radMul = (0.9 + twkE * 0.25) * (1 + 0.10 * rt.shim + 0.14 * rt.wf * Math.sin(P.twTs * 13 + bi * 2.7)) * (1 + 0.04 * pat);
     var glowMul = (0.8 + P.act * 0.7) * (1 + 0.18 * rt.wf + 0.12 * rt.pu + 0.10 * pat);
     return { on: on, twk: twk, twkE: twkE, radMul: radMul, glowMul: glowMul,
              isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift, pat: pat,
+             gate: baseGate, mine: mine,
              led: idx + 1, row: row, col: col, rem: idx % PAT_BEATS[z] };
   }
   // 検証用: 時刻 t における台 z の LED idx (0〜419) の状態を、
@@ -5634,7 +5654,7 @@ function makeInteractive(env) {
     var bright = ch.bright * ph.def.bright * (0.82 + 0.45 * bustle);
     var core = bulbCore(idx, bvx, z, { twTs: twTs, ph: ph, plan: plan, inClimax: cStart >= 0,
       cStart: cStart, elapsedS: elapsedS, slowX: aurora.cx, act: E[z], bright: bright, rc: rc });
-    return { on: core.on, twk: core.twk, twkE: core.twkE, depth: core.rt.depth, agit: core.rt.agit,
+    return { on: core.on, twk: core.twk, twkE: core.twkE, gate: core.gate, mine: core.mine, depth: core.rt.depth, agit: core.rt.agit,
              shim: core.rt.shim, wf: core.rt.wf, pu: core.rt.pu, L: core.rt.L,
              proxBand: core.rt.proxBand, twTs: twTs, pat: core.pat, patAccent: pa.accent,
              patPos: pa.pos, patBeat: pa.beat, zone: z, act: E[z], bustle: bustle,
@@ -5923,6 +5943,7 @@ function makeInteractive(env) {
       patAccents: PAT_ACCENTS,
       patLoop: PAT_LOOP_S,
       mbFreq: MB_FREQ,
+      ledBaseGate: LED_BASE_GATE,
       auroraBandAt: auroraBandAt,
       auroraGlowAt: auroraGlowAt,
       steamBeatAt: steamBeatAt,
