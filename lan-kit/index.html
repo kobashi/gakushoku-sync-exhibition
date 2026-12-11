@@ -4376,40 +4376,25 @@ function makeInteractive(env) {
   /* ---------- 決定的な仕掛け: 裏テーマ「違和感」 (ポリリズム) ----------
    * 通常表示では一切説明しない。debug=1 のときだけ周期と予定を表示する。
    *
-   * 周期設計: 1 拍 = 1 秒 (60 BPM) を単位とするポリリズム。
-   * 各台が自分の拍子 (周期) を持ち、その周期内のアクセント列
-   * (強・中・弱・裏) を映像と音で繰り返し表現する「台別拍子パターン」。
-   * 強拍は各台とも 1 拍目だけに置き、中拍は後半グループの頭、
-   * 裏拍は表拍の直後で最も控えるゴースト的な位置に置く:
-   *   台1: 2 拍 — 強・裏
-   *   台2: 3 拍 — 強・弱・裏
-   *   台3: 4 拍 — 強・裏・中・裏
-   *   台4: 5 拍 — 強・裏・中・弱・弱 (2+3)
-   *   台5: 6 拍 — 強・裏・弱・中・裏・弱 (3+3)
-   *   台6: 7 拍 — 強・裏・弱・裏・中・弱・弱 (2+2+3、表裏表裏表表表)
-   * 映像: 各台の LED マトリクス (14 行 × 30 列 = 420 個/台) が
-   * 自台のパターンで明滅する。各 LED は台ごとの通し番号 1〜420
-   * (行優先) を持ち、(番号 - 1) をその台の拍数で割った剰余が
-   * 現在の拍位置と一致する LED 群だけが、その拍位置のアクセント
-   * の強さで光る (ステップシーケンサ状の可視化)。420 は拍数
-   * 2〜7 のどれでも割り切れるため、どの台でも各拍位置の担当は
-   * ちょうど 420/n 個で均等になる。複数の台の強拍が重なる箇所
-   * では少し目立たせる。
-   * 音: 周期パターン専用のオルゴール音色 (ハンドベルとは別) で、
-   * 各台が自台のパターンを自台の音程で鳴らす (強 = 大きめ + 余韻
-   * 長め、弱 = 小さく短く)。間引きは周期単位 (鳴らす周期では
-   * パターンの全音が鳴り、鳴らさない周期はまるごと無音) なので、
-   * 拍子の形が音だけでも聞き取れる。クライマックスの直前
-   * 30 秒間は間引きを無効化し、全台のパターンが鳴り重なった
-   * 状態から全一致の強拍へ収束させる。
-   * 拍の判定は枠内 elapsed と共通位相 φ から決まる: 拍番号は
-   * floor(elapsed - φ) で、全台のパターンは elapsed ≡ φ で拍頭
-   * (強) が揃う。周期 2〜7 の最小公倍数は 420 拍 = 420 秒なので、
-   * 全台の一致 (クライマックス) は φ + 420k のみ。420 は枠
-   * (600〜690 秒) より短いため、φ は「次の一致 φ+420 が枠外に
-   * 出て、前の一致 φ-420 も枠外 (負) になる」範囲 (枠長-390 〜
-   * 390 秒) にシードで置き、クライマックスは各枠ちょうど 1 回に
-   * 保つ。クライマックスでは全台が同時に強拍を打ち、従来の
+   * 周期演出はシーケンサーで決まる: 120 BPM、1 ステップ = 0.5 秒、
+   * ループ長は台ごとに 2〜16 ステップ。各ステップは休符か
+   * 「音程 (C6〜C7 ペンタトニック+上オクターブ) + 強中弱 + 音色
+   * (表/裏)」で、リモコンのシーケンサー画面で編集でき、サーバの
+   * seq.json に保存される。デフォルトは従来の拍子パターンを奇数
+   * ステップに置いたもので (台1=4、台2=6、台3=8、台4=10、台5=12、
+   * 台6=14 ステップ。表拍は奇数ステップで従来のタイミングのまま、
+   * 従来の裏拍は弱+裏音色として直前の表拍の次の偶数ステップへ
+   * 0.5 秒寄せて置く)。
+   * 映像: 各台の LED マトリクス (14 行 × 30 列 = 420 個/台) の明滅は
+   * 音に追随する。idx mod ループ長 が現在のステップ位置と一致する
+   * LED 群が、そのステップの実効ピークで光る。
+   * 音: 周期演出専用のオルゴール音色 (ハンドベルとは別)。間引きは
+   * ループ周期単位で、クライマックス直前 30 秒は無効化する。
+   * ステップ位相は枠内 elapsed と共通位相 φ から決まる:
+   * ステップ番号 = floor((elapsed - φ) / 0.5)。ステップ 0 が
+   * クライマックスで、デフォルトでは全台の強拍が揃う (一致間隔
+   * 420 秒)。φ の置き方によりクライマックスは各枠ちょうど 1 回。
+   * ループ長を変えてもクライマックスはスケジュールどおり発生し、
    * 合唱フレーズ (ハンドベル) も鳴る。
    * 常駐型 (ズレ LED / 白 LED のアドベント割合 / オーロラ帯) は
    * クライマックスの 6 秒間だけ際立つ形で参加する。 */
@@ -4435,14 +4420,13 @@ function makeInteractive(env) {
     whiteRank = new Array(TOTAL_LEDS);
     for (var i = 0; i < TOTAL_LEDS; i++) whiteRank[(i * LED_WHITE_STRIDE) % TOTAL_LEDS] = i;
   }
-  var PAT_BEAT_S = 1;   // 1 拍 = 1 秒 (60 BPM)
-  var PAT_LOOP_S = 420; // 全台の一致間隔 = LCM(2,3,4,5,6,7) 拍 = 420 拍 = 420 秒
-  // 台別拍子 (0 始まりのパネル番号順): 台1=2拍 … 台6=7拍
+  var PAT_BEAT_S = 1;   // 従来の 1 拍 = 1 秒 (デフォルトの音符間隔)
+  var PAT_LOOP_S = 420; // デフォルト全台の一致間隔 = LCM(2,3,4,5,6,7) 秒
+  // 従来の台別拍子とアクセント列 (2=強, 1=中, 0=弱, 3=裏)。
+  // シーケンサーのデフォルト生成に使う: 従来パターンの表拍を奇数
+  // ステップ (1,3,5... 番目) に置き、従来の裏拍 (3) は「弱 + 裏音色」
+  // として直前の表拍の次の偶数ステップへ 0.5 秒寄せて置く。
   var PAT_BEATS = [2, 3, 4, 5, 6, 7];
-  // 周期内のアクセント列 (2=強, 1=中, 0=弱, 3=裏)。強拍は全台とも
-  // 1 拍目だけで、elapsed = φ の瞬間に全台の強拍が揃う
-  // (= クライマックス)。中拍は後半グループの頭に置く構造上の目印、
-  // 裏拍は最も控えるゴースト的な位置。
   var PAT_ACCENTS = [
     [2, 3],                // 台1: 2 拍 — 強・裏
     [2, 0, 3],             // 台2: 3 拍 — 強・弱・裏
@@ -4451,10 +4435,77 @@ function makeInteractive(env) {
     [2, 3, 0, 1, 3, 0],    // 台5: 6 拍 — 強・裏・弱・中・裏・弱 (3+3)
     [2, 3, 0, 3, 1, 0, 0]  // 台6: 7 拍 — 強・裏・弱・裏・中・弱・弱 (2+2+3)
   ];
-  // オルゴールの台別音程: C メジャーペンタトニック (台1=C6、台2=D6、
-  // 台3=E6、台4=G6、台5=A6、台6=C7 = 台1 のオクターブ上)。
-  // ハンドベルより 1 オクターブ上の音域で、周期パターン専用の音色。
+  /* ---------- 周期演出シーケンサー ----------
+   * 120 BPM、1 ステップ = 0.5 秒。ループ長は台ごとに 2〜16 ステップ。
+   * 各ステップは休符 (null) か {pitch, accent, timbre}:
+   *   pitch  = スケール添字 0〜5 (C6 D6 E6 G6 A6 C7、全台共通)
+   *   accent = 2=強 / 1=中 / 0=弱
+   *   timbre = 0=表音色 (明るい倍音) / 1=裏音色 (鈍い倍音)。
+   *            ステップ位置 (奇数/偶数) によらずどちらも選べる。
+   * シーケンスはサーバの /state (sequencer) で配られ、リモコンの
+   * シーケンサー画面で編集できる。/state が取れない・古い・未対応の
+   * 間は内蔵デフォルト (従来パターンそのまま) で自律動作する。
+   * ステップ位相は枠の位相 φ を起点にサーバ絶対時刻の 0.5 秒
+   * グリッドから決定的に計算するので、全台で同期する。ステップ 0
+   * (elapsed = φ) がクライマックスで、デフォルトでは全台の強拍が
+   * 揃う。ループ長を変えてもクライマックスはスケジュールどおり
+   * 発生する (全台一致の性質はデフォルト前提)。 */
+  var SEQ_STEP_S = 0.5;
+  var SEQ_PITCH_NAMES = ['C6', 'D6', 'E6', 'G6', 'A6', 'C7'];
+  // スケール周波数。デフォルト音程は台1=C6 … 台6=C7 (台1 のオクターブ上)。
   var MB_FREQ = [1046.50, 1174.66, 1318.51, 1567.98, 1760.00, 2093.00];
+  var SEQ_DEFAULTS = (function () {
+    var out = [];
+    for (var z = 0; z < PANELS; z++) {
+      var steps = [];
+      for (var i = 0; i < PAT_ACCENTS[z].length * 2; i++) steps.push(null);
+      for (var i = 0; i < PAT_ACCENTS[z].length; i++) {
+        var a = PAT_ACCENTS[z][i];
+        if (a === 3) {
+          // 従来の裏拍 = 弱 + 裏音色。偶数ステップ (添字は奇数) へ寄せる
+          steps[i * 2 - 1] = { pitch: z, accent: 0, timbre: 1 };
+        } else {
+          steps[i * 2] = { pitch: z, accent: a, timbre: 0 };
+        }
+      }
+      out.push({ length: steps.length, steps: steps });
+    }
+    return out;
+  })();
+  // /state の sequencer (サーバ形式) を内部形式へ検証・変換する。
+  // 不正な台はデフォルトにフォールバックする。
+  function normalizeSeqPanel(obj, z) {
+    if (!obj || typeof obj.length !== 'number' || !obj.steps ||
+        obj.length < 2 || obj.length > 16 || obj.steps.length !== obj.length) {
+      return SEQ_DEFAULTS[z];
+    }
+    var steps = [];
+    for (var i = 0; i < obj.length; i++) {
+      var st = obj.steps[i];
+      if (st === null) { steps.push(null); continue; }
+      var pi = SEQ_PITCH_NAMES.indexOf(st && st.pitch);
+      var ac = st && st.accent === 'strong' ? 2 :
+               st && st.accent === 'medium' ? 1 :
+               st && st.accent === 'weak' ? 0 : -1;
+      var tb = st && st.timbre === 'front' ? 0 :
+               st && st.timbre === 'back' ? 1 : -1;
+      if (pi < 0 || ac < 0 || tb < 0) return SEQ_DEFAULTS[z];
+      steps.push({ pitch: pi, accent: ac, timbre: tb });
+    }
+    return { length: obj.length, steps: steps };
+  }
+  var seqCacheRaw = undefined, seqCacheVal = null;
+  function currentSequences() {
+    var raw = (env.sequencer ? env.sequencer() : null);
+    if (raw === seqCacheRaw && seqCacheVal) return seqCacheVal;
+    seqCacheRaw = raw;
+    if (!raw || !raw.panels) { seqCacheVal = SEQ_DEFAULTS; return seqCacheVal; }
+    var out = [];
+    for (var z = 0; z < PANELS; z++) out.push(normalizeSeqPanel(raw.panels[String(z + 1)], z));
+    seqCacheVal = out;
+    return out;
+  }
+  function seqPanel(z) { return currentSequences()[z]; }
   function dissonancePlan(info) {
     var seed = slotSeed(info);
     var d = new Date(info.start);
@@ -4492,54 +4543,104 @@ function makeInteractive(env) {
     plan.climaxSecs = [plan.phase];
     return plan;
   }
-  // 台 z の拍子パターンの現在位置 (純粋関数)。
-  // 拍番号 beat = floor(elapsed - φ): φ の瞬間に全台が拍頭 (強) で揃う。
-  // pos は周期内の位置、accent は 2=強 / 1=中 / 0=弱 / 3=裏、u は拍内の経過割合。
-  function patternAccentAt(z, plan, elapsedS) {
-    var per = PAT_BEATS[z];
-    var rel = elapsedS - plan.phase;
-    var beat = Math.floor(rel);
-    var pos = ((beat % per) + per) % per;
-    return { beat: beat, pos: pos, accent: PAT_ACCENTS[z][pos], u: rel - beat };
+  // 台 z のシーケンスの現在ステップ (純粋関数)。
+  // ステップ番号 stepIdx = floor((elapsed - φ) / 0.5): φ の瞬間に
+  // 全台がステップ 0 で揃う (デフォルトでは全台の強拍 = クライマックス)。
+  // pos はループ内の位置、step はそのステップの設定 (休符なら null)、
+  // accent は 2=強 / 1=中 / 0=弱 / -1=休符、u はステップ内の経過割合、
+  // dt はステップ頭からの経過秒、cycle はループの通し番号。
+  // back を指定すると back ステップ前の状態を返す (減衰の尾を
+  // 次のステップへつなぐため。デフォルトでは音符が 1 秒間隔なので、
+  // 尾の計算が従来の拍内減衰と一致する)。
+  function seqStepAt(z, plan, elapsedS, back) {
+    var seq = seqPanel(z);
+    var rel = (elapsedS - plan.phase) / SEQ_STEP_S;
+    var stepIdx = Math.floor(rel) - (back || 0);
+    var pos = ((stepIdx % seq.length) + seq.length) % seq.length;
+    var step = seq.steps[pos];
+    return { stepIdx: stepIdx, pos: pos, length: seq.length, step: step,
+             accent: step ? step.accent : -1,
+             timbre: step ? step.timbre : 0,
+             pitch: step ? step.pitch : -1,
+             u: rel - Math.floor(rel),
+             dt: elapsedS - (plan.phase + stepIdx * SEQ_STEP_S),
+             cycle: Math.floor(stepIdx / seq.length) };
   }
-  // この瞬間に強拍を打っている台の数 (位相の一致度)
+  // 従来名の互換ラッパー (beat = ステップ番号として返す)
+  function patternAccentAt(z, plan, elapsedS) {
+    var pa = seqStepAt(z, plan, elapsedS, 0);
+    pa.beat = pa.stepIdx;
+    return pa;
+  }
+  // この瞬間のステップで強拍を打っている台の数 (位相の一致度)
   function strongCountAt(plan, elapsedS) {
-    var beat = Math.floor(elapsedS - plan.phase), n = 0;
+    var n = 0;
     for (var z = 0; z < PANELS; z++) {
-      var per = PAT_BEATS[z];
-      var pos = ((beat % per) + per) % per;
-      if (PAT_ACCENTS[z][pos] === 2) n++;
+      if (seqStepAt(z, plan, elapsedS, 0).accent === 2) n++;
     }
     return n;
   }
-  // 台 z の電球群に乗るパターンの明滅の強さ 0..1 (純粋関数)。
-  // 拍頭でアクセントに応じたピークに達し、拍内で減衰する (強ほど尾が長い)。
-  // 複数の台の強拍が重なる箇所では少し目立たせる (クライマックスで最大)。
-  function patternGlow(z, plan, elapsedS) {
-    var pa = patternAccentAt(z, plan, elapsedS);
-    var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : pa.accent === 0 ? 0.34 : 0.24;
-    var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : pa.accent === 0 ? 2.6 : 3.0;
-    var g = peak * Math.pow(1 - pa.u, k);
-    var sc = strongCountAt(plan, elapsedS);
-    return g * (1 + 0.16 * Math.max(0, sc - 1));
+  // 台 z の「鳴っている強拍 (重み1) / 中拍 (重み0.5)」のパルス量。
+  // 現在と直前のステップを見て、ステップ頭からの経過秒で減衰させる
+  // (デフォルトでは従来の拍パルスと一致する)。台ごとの上限は 1。
+  function seqPulseAt(z, plan, elapsedS) {
+    var best = 0;
+    for (var back = 0; back <= 1; back++) {
+      var pa = seqStepAt(z, plan, elapsedS, back);
+      var w = pa.accent === 2 ? 1 : pa.accent === 1 ? 0.5 : 0;
+      if (!w || pa.dt >= 1) continue;
+      var v = w * Math.pow(1 - pa.dt, 1.5);
+      if (v > best) best = v;
+    }
+    return best > 1 ? 1 : best;
   }
-  // LED 1 個のパターン明滅 (純粋関数)。担当は剰余で決まる: 台 z
-  // (拍数 n) では、(LED番号 - 1) mod n = idx mod n が現在の拍位置
-  // pos と一致する LED 群だけが、その拍位置のアクセントの強さで
-  // 光る。それ以外の LED にはパターン項は乗らない (ステップ
-  // シーケンサ状)。ピーク設計は「全位置がしっかり光る土台 + 強拍の
-  // 上乗せ」: アクセントに関係なく、担当 LED は自分のタイミングでしっかり
-  // 光り (裏でも 0.70)、強拍ではさらに強く光る (強 1.25 / 中 1.00 /
-  // 弱 0.85 / 裏 0.70)。減衰は 強 k=1.5 / 中・弱・裏 k=2.0。
-  // 強拍の一致ボーナスは
-  // 付けない (LED の明滅は自台のパターンだけで決まる。他チャンネルの
-  // 一致連動は従来どおり)。
+  // 台 z の電球群に乗るパターンの明滅の強さ (純粋関数)。
+  // ステップ頭でアクセントに応じたピークに達し、経過秒で減衰する。
+  // 裏音色はピークを落とす。複数の台の強拍が重なる箇所では少し
+  // 目立たせる (クライマックスで最大)。
+  function patternGlow(z, plan, elapsedS) {
+    var best = 0;
+    for (var back = 0; back <= 1; back++) {
+      var pa = seqStepAt(z, plan, elapsedS, back);
+      if (!pa.step || pa.dt >= 1) continue;
+      var peak = pa.accent === 2 ? 1.0 : pa.accent === 1 ? 0.62 : 0.34;
+      if (pa.timbre === 1) peak *= 0.71;
+      var k = pa.accent === 2 ? 1.5 : pa.accent === 1 ? 2.0 : 2.6;
+      var g = peak * Math.pow(1 - pa.dt, k);
+      if (g > best) best = g;
+    }
+    var sc = strongCountAt(plan, elapsedS);
+    return best * (1 + 0.16 * Math.max(0, sc - 1));
+  }
+  // LED 1 個のパターン明滅 (純粋関数)。LED の明滅は音に追随する:
+  // 担当は剰余で決まり、台 z (ループ長 n) では idx mod n が現在の
+  // ステップ位置 pos と一致する LED 群が、そのステップの実効ピーク
+  // (アクセント別 強1.25 / 中1.00 / 弱0.85、裏音色は ×0.82) で光る。
+  // 直前ステップの音の尾も経過秒で減衰しながらつなぐ (デフォルトでは
+  // 従来の拍内減衰とほぼ一致する)。減衰は 強 k=1.5 / 中・弱 k=2.0。
+  // 強拍の一致ボーナスは付けない (LED は自台のシーケンスだけで決まる)。
   function ledPatternGlow(idx, z, plan, elapsedS) {
-    var pa = patternAccentAt(z, plan, elapsedS);
-    if (idx % PAT_BEATS[z] !== pa.pos) return 0;
-    var peak = pa.accent === 2 ? 1.25 : pa.accent === 1 ? 1.00 : pa.accent === 0 ? 0.85 : 0.70;
-    var k = pa.accent === 2 ? 1.5 : 2.0;
-    return peak * Math.pow(1 - pa.u, k);
+    var best = 0;
+    for (var back = 0; back <= 1; back++) {
+      var pa = seqStepAt(z, plan, elapsedS, back);
+      if (!pa.step || pa.dt >= 1) continue;
+      if (idx % pa.length !== pa.pos) continue;
+      var peak = pa.accent === 2 ? 1.25 : pa.accent === 1 ? 1.00 : 0.85;
+      if (pa.timbre === 1) peak *= 0.82;
+      var k = pa.accent === 2 ? 1.5 : 2.0;
+      var g = peak * Math.pow(1 - pa.dt, k);
+      if (g > best) best = g;
+    }
+    return best;
+  }
+  // LED idx が「自分のタイミング」か (土台ゲート用)。現在または
+  // 直前ステップの音の担当グループなら true。
+  function seqMine(idx, z, plan, elapsedS) {
+    for (var back = 0; back <= 1; back++) {
+      var pa = seqStepAt(z, plan, elapsedS, back);
+      if (pa.step && pa.dt < 1 && idx % pa.length === pa.pos) return true;
+    }
+    return false;
   }
   // elapsedS がクライマックス窓 [c, c+6) 内なら窓の開始秒、なければ -1
   function climaxStartAt(plan, elapsedS) {
@@ -4813,31 +4914,44 @@ function makeInteractive(env) {
   //   裏 = 最も鈍い倍音 + 最も柔らかいアタック (40ms) + 短い減衰で、
   //        表拍の直後に置くゴースト的な裏拍にする
   // 高音台では 4x 倍音が 7〜8.4kHz の、他台の音にマスクされない
-  // 帯域で鳴るため、中・弱・裏拍には patternBeat 側で音域補正も掛ける。
+  // 帯域で鳴るため、中・弱には patternStep 側で音域補正も掛ける。
   // ベルと同じく再生直後は拍手検出にガード窓を置く (狭帯域の音
   // なので平坦度条件でも拍手とは判定されない。二重の安全策)。
-  // 添字 = アクセント (0=弱, 1=中, 2=強, 3=裏)。
+  // 音色は 2 種: 表音色 (明るい倍音。アタックはアクセント別
+  // 強8ms / 中25ms / 弱20ms) と裏音色 (最も鈍い倍音、アタック 40ms)。
+  // ステップ位置によらずどちらも選べる。表音色の倍音構成は
+  // アクセントで変える (強ほど明るく、弱は背景へ)。
+  // 添字 = アクセント (0=弱, 1=中, 2=強)。
   // 各要素は [アタック秒, [[倍率, 音量比, 減衰比], ...]]。
-  var MB_TIMBRE = [
-    // 弱
+  var MB_TIMBRE_FRONT = [
+    // 弱 (表)
     [0.020, [[1, 1.0, 1.0], [2.0, 0.18, 0.5], [4.02, 0.12, 0.25], [9.90, 0.03, 0.1]]],
-    // 中: 構造上の目印。倍音は中程度、アタックは弱より柔らかく
+    // 中 (表): 構造上の目印。倍音は中程度、アタックは弱より柔らかく
     [0.025, [[1, 1.0, 1.0], [2.0, 0.18, 0.5], [4.02, 0.16, 0.28], [9.90, 0.04, 0.1]]],
-    // 強: 明るく鋭く
-    [0.008, [[1, 1.0, 1.0], [2.0, 0.22, 0.55], [4.02, 0.30, 0.30], [9.90, 0.10, 0.12]]],
-    // 裏: 最も鈍く・柔らかく・短く
-    [0.040, [[1, 1.0, 1.0], [2.0, 0.12, 0.5], [4.02, 0.04, 0.25], [9.90, 0.01, 0.1]]]
+    // 強 (表): 明るく鋭く
+    [0.008, [[1, 1.0, 1.0], [2.0, 0.22, 0.55], [4.02, 0.30, 0.30], [9.90, 0.10, 0.12]]]
   ];
-  // アクセント別の音量と減衰 (添字は MB_TIMBRE と同じ)。
-  var MB_VOL = [0.028, 0.06, 0.20, 0.022];    // 弱 / 中 / 強 / 裏
-  var MB_DECAY = [0.7, 0.8, 2.4, 0.5];        // 弱 / 中 / 強 / 裏 [秒]
-  function musicBox(freq, vol, delaySec, decay, accent) {
+  // 裏音色: アクセントによらず最も鈍く・柔らかく
+  var MB_TIMBRE_BACK =
+    [0.040, [[1, 1.0, 1.0], [2.0, 0.12, 0.5], [4.02, 0.04, 0.25], [9.90, 0.01, 0.1]]];
+  // 互換用 (表音色 + 裏音色)
+  var MB_TIMBRE = [MB_TIMBRE_FRONT[0], MB_TIMBRE_FRONT[1], MB_TIMBRE_FRONT[2], MB_TIMBRE_BACK];
+  // アクセント別の音量と減衰 (添字 0=弱, 1=中, 2=強)。
+  // 裏音色では音量と減衰に係数を掛ける。係数は「弱 + 裏」が従来の
+  // 裏拍 (音量 0.022・減衰 0.5 秒) と完全に一致するよう選んである
+  // (音量 ×11/14 ≒ 0.79、減衰 ×5/7 ≒ 0.71)。
+  var MB_VOL = [0.028, 0.06, 0.20];          // 弱 / 中 / 強
+  var MB_DECAY = [0.7, 0.8, 2.4];            // 弱 / 中 / 強 [秒]
+  var MB_BACK_VOL_K = 11 / 14;
+  var MB_BACK_DECAY_K = 5 / 7;
+  function musicBox(freq, vol, delaySec, decay, accent, timbre) {
     if (!audio.ctx || !audio.live) return;
     var t0 = audio.ctx.currentTime + (delaySec || 0);
     var gUntil = env.absNow() + (delaySec || 0) * 1000 + 300;
     if (gUntil > sensor.clapSt.guardUntil) sensor.clapSt.guardUntil = gUntil;
-    var timbre = MB_TIMBRE[accent] || MB_TIMBRE[0];
-    var attack = timbre[0], parts = timbre[1];
+    var tb = timbre === 1 ? MB_TIMBRE_BACK
+                          : (MB_TIMBRE_FRONT[accent] || MB_TIMBRE_FRONT[0]);
+    var attack = tb[0], parts = tb[1];
     for (var i = 0; i < parts.length; i++) {
       var o = audio.ctx.createOscillator();
       var g = audio.ctx.createGain();
@@ -4863,47 +4977,46 @@ function makeInteractive(env) {
     if (cyc === 0) return true;
     return rnd(seed * 3.7 + z * 131.3 + cyc * 17.7) < PAT_CYCLE_P[z];
   }
-  // クライマックス直前に間引きを無効化する区間の長さ (拍 = 秒)。
-  // 拍 0 (= クライマックスの瞬間) の手前この拍数ぶんは、全台とも
+  // クライマックス直前に間引きを無効化する区間の長さ (秒)。
+  // クライマックス (ステップ 0) の手前この秒数ぶんは、全台とも
   // 周期単位の間引きを外して全音を鳴らす。
   var PAT_PRE_CLIMAX_S = 30;
-  // 拍子パターンの 1 拍分をオルゴールで鳴らす (自台分のみ。プレビュー
-  // では全台分を半分の音量で)。間引きは周期単位: 鳴らすと決まった
-  // 周期では強・中・弱・裏の全音が欠けずに鳴り、鳴らさない周期は
-  // 周期まるごと無音 (拍子の形が音だけでも聞き取れるように)。
-  // 音量と減衰は 強 0.20 / 2.4 秒、中 0.06 / 0.8 秒、弱 0.028 / 0.7 秒、
-  // 裏 0.022 / 0.5 秒。際立ちの順序は 強 >> 中 > 弱 > 裏で、音色・
-  // アタックもアクセントで変える (musicBox 参照)。中・弱・裏拍には
-  // 音域補正 sqrt(C6 / 自台の周波数) を掛け、高音台ほど控えめに
-  // する (台6 は約 0.71 倍。C7 は聴感上突出しやすく、補正なしでは
-  // 弱拍・裏拍が露出していた)。強拍は全台 0.20 のまま際立たせる
-  // (LED 側は逆に、全位置がしっかり光る土台 + 強拍の上乗せにしてある)。
-  // クライマックス直前 (拍 0 の手前 PAT_PRE_CLIMAX_S 拍 = 30 秒) は
-  // 間引きを無効化し、その区間の拍は周期のオン・オフに関係なく鳴る。
-  // 導入フレーズの間 (elapsed < 6 秒) と、取りこぼした古い拍は鳴らさない。
-  function patternBeat(beatIdx, plan, seed, elapsedS) {
+  // シーケンスの 1 ステップ分をオルゴールで鳴らす (自台分のみ。
+  // プレビューでは全台分を半分の音量で)。間引きはループ周期単位:
+  // 鳴らすと決まった周期では全音が欠けずに鳴り、鳴らさない周期は
+  // まるごと無音 (パターンの形が音だけでも聞き取れるように)。
+  // 音量と減衰はアクセントで決まり (強 0.20 / 2.4 秒、中 0.06 / 0.8 秒、
+  // 弱 0.028 / 0.7 秒)、裏音色では係数を掛けて控えめにする。
+  // 中・弱 (表裏とも) には音域補正 sqrt(C6 / 自台のデフォルト周波数)
+  // を掛け、高音台ほど控えめにする (台6 は約 0.71 倍)。強は補正なし。
+  // クライマックス直前 30 秒は間引きを無効化する。導入フレーズの間
+  // (elapsed < 6 秒) と、取りこぼした古いステップは鳴らさない。
+  function patternStep(stepIdx, plan, seed, elapsedS) {
     if (!audio.live) return;
     if (elapsedS < 6) return;
-    if (elapsedS - (plan.phase + beatIdx) > 1.5) return;
+    if (elapsedS - (plan.phase + stepIdx * SEQ_STEP_S) > 1.5) return;
     var zs = isPanel ? [panel] : [0, 1, 2, 3, 4, 5];
     for (var i = 0; i < zs.length; i++) {
       var z = zs[i];
-      var per = PAT_BEATS[z];
-      var pos = ((beatIdx % per) + per) % per;
-      var acc = PAT_ACCENTS[z][pos];
-      var cyc = Math.floor(beatIdx / per);
-      var preCx = beatIdx >= -PAT_PRE_CLIMAX_S && beatIdx < 0;
+      var seq = seqPanel(z);
+      var pos = ((stepIdx % seq.length) + seq.length) % seq.length;
+      var step = seq.steps[pos];
+      if (!step) continue;
+      var cyc = Math.floor(stepIdx / seq.length);
+      var preCx = stepIdx >= -PAT_PRE_CLIMAX_S / SEQ_STEP_S && stepIdx < 0;
       if (!preCx && !patternCycleOn(z, seed, cyc)) continue;
-      var vol = MB_VOL[acc] * (isPanel ? 1 : 0.5);
-      if (acc !== 2) vol *= Math.sqrt(MB_FREQ[0] / MB_FREQ[z]); // 音域補正
-      musicBox(MB_FREQ[z], vol, 0, MB_DECAY[acc], acc);
+      var vol = MB_VOL[step.accent] * (isPanel ? 1 : 0.5);
+      if (step.timbre === 1) vol *= MB_BACK_VOL_K;
+      if (step.accent !== 2) vol *= Math.sqrt(MB_FREQ[0] / MB_FREQ[z]); // 音域補正
+      var decay = MB_DECAY[step.accent] * (step.timbre === 1 ? MB_BACK_DECAY_K : 1);
+      musicBox(MB_FREQ[step.pitch], vol, 0, decay, step.accent, step.timbre);
     }
   }
   function noteOwner(idx) { return ((idx % PANELS) + PANELS) % PANELS; }
   var curPlan = null, curElapsed = 0;
   // 拍子パターンの発音状態: 最後に処理した拍番号 (枠ごとにリセット)。
   // クライマックスの合唱フレーズを鳴らした枠の記録。
-  var lastPatBeat = null, climaxRungFor = {};
+  var lastPatStep = null, climaxRungFor = {};
   function playNote(idx, vol, delaySec, decay, fmult, minorLast) {
     // その音の担当台だけが鳴らす (全台のスピーカーで一つの合唱にする)
     if (isPanel && noteOwner(idx) !== panel) return false;
@@ -5190,7 +5303,7 @@ function makeInteractive(env) {
       sensorStart(); senseStart(); audioStart();
       E = [0, 0, 0, 0, 0, 0]; waves = []; flashes = [];
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
-      lastPatBeat = null; climaxRungFor = {};
+      lastPatStep = null; climaxRungFor = {};
       ambientTickSeen = -1; padChordIdx = -1;
     }
     if (STUB) sensorTick();
@@ -5205,18 +5318,19 @@ function makeInteractive(env) {
     var plan = dissonancePlan(info);
     curPlan = plan; curElapsed = elapsed;
 
-    /* --- 台別拍子パターンの発音とクライマックスの合唱フレーズ ---
-     * 拍境界を跨ぐたびに、その拍のアクセントで自台のオルゴールを
-     * 鳴らす (間引きあり)。拍番号 0 (= elapsed が φ に達した瞬間) が
-     * クライマックスで、全台の強拍が揃い、静かな合唱フレーズ
-     * (ハンドベル) を 1 つ鳴らす。映像側の明滅は patternGlow が
-     * 毎フレーム純粋関数で計算する。 */
-    var pBeat = Math.floor(elapsed - plan.phase);
-    if (lastPatBeat === null) lastPatBeat = pBeat;
-    if (pBeat > lastPatBeat) {
-      for (var pb = lastPatBeat + 1; pb <= pBeat; pb++) {
-        patternBeat(pb, plan, seed, elapsed);
-        if (pb === 0) {
+    /* --- シーケンサーの発音とクライマックスの合唱フレーズ ---
+     * ステップ境界 (0.5 秒グリッド) を跨ぐたびに、そのステップの
+     * 設定で自台のオルゴールを鳴らす (間引きあり)。ステップ 0
+     * (= elapsed が φ に達した瞬間) がクライマックスで、デフォルト
+     * では全台の強拍が揃い、静かな合唱フレーズ (ハンドベル) を
+     * 1 つ鳴らす。映像側の明滅は ledPatternGlow が毎フレーム
+     * 純粋関数で計算する。 */
+    var pStep = Math.floor((elapsed - plan.phase) / SEQ_STEP_S);
+    if (lastPatStep === null) lastPatStep = pStep;
+    if (pStep > lastPatStep) {
+      for (var ps = lastPatStep + 1; ps <= pStep; ps++) {
+        patternStep(ps, plan, seed, elapsed);
+        if (ps === 0) {
           var cKey = info.start + ':climax';
           if (!climaxRungFor[cKey]) {
             climaxRungFor[cKey] = true;
@@ -5224,7 +5338,7 @@ function makeInteractive(env) {
           }
         }
       }
-      lastPatBeat = pBeat;
+      lastPatStep = pStep;
     }
 
     /* --- 導入フレーズ (チャイム風 4 音 + 締めの和音) --- */
@@ -5362,11 +5476,7 @@ function makeInteractive(env) {
   //   一律 1.7 倍をこの関数に統合した)。
   function auroraGlowAt(plan, elapsedS) {
     var agree = 0;
-    for (var z = 0; z < PANELS; z++) {
-      var pa = patternAccentAt(z, plan, elapsedS);
-      if (pa.accent === 2) agree += Math.pow(1 - pa.u, 1.5);
-      else if (pa.accent === 1) agree += AURORA_MEDIUM_WEIGHT * Math.pow(1 - pa.u, 1.5);
-    }
+    for (var z = 0; z < PANELS; z++) agree += seqPulseAt(z, plan, elapsedS);
     var m = 1 + AURORA_AGREE_GAIN * agree;
     var wob = 1 + 0.05 * agree;
     var rel = elapsedS - plan.phase;
@@ -5519,9 +5629,7 @@ function makeInteractive(env) {
   // 基礎量は従来どおり ざわめき (bustle) と位相・テーマで決まり、
   // ここで決めるのは拍に乗る控えめな上乗せだけ。
   function steamBeatAt(z, plan, elapsedS) {
-    var pa = patternAccentAt(z, plan, elapsedS);
-    var w = pa.accent === 2 ? 1 : pa.accent === 1 ? STEAM_MEDIUM_WEIGHT : 0;
-    return STEAM_BEAT_BOOST * w * Math.pow(1 - pa.u, 1.5);
+    return STEAM_BEAT_BOOST * seqPulseAt(z, plan, elapsedS);
   }
 
   /* 湯気: 下辺から立ちのぼる柔らかい光の粒子。
@@ -5661,7 +5769,7 @@ function makeInteractive(env) {
     // はゲートの対象外で、従来どおり加算される。クライマックスで白
     // LED が一斉に瞬く瞬間 (locked) はゲートを外し、白 LED が揃って
     // 瞬く従来の見え方を保つ。
-    var mine = (idx % PAT_BEATS[z]) === patternAccentAt(z, P.plan, P.elapsedS).pos;
+    var mine = seqMine(idx, z, P.plan, P.elapsedS);
     var baseGate = (mine || locked) ? 1 : LED_BASE_GATE;
     var on = ((0.30 + 0.55 * twkE + P.rc.bustleV * 0.15) * baseGate + slowLift +
               P.act * 0.75 + 0.10 * rt.shim + rt.agit + 0.34 * rt.wfShim + 0.50 * rt.pu + 0.30 * pat) * P.bright;
@@ -5670,7 +5778,7 @@ function makeInteractive(env) {
     return { on: on, twk: twk, twkE: twkE, radMul: radMul, glowMul: glowMul,
              isOdd: isOdd, isWhite: isWhite, bi: bi, rt: rt, slowLift: slowLift, pat: pat,
              gate: baseGate, mine: mine,
-             led: idx + 1, row: row, col: col, rem: idx % PAT_BEATS[z] };
+             led: idx + 1, row: row, col: col, rem: idx % seqPanel(z).length };
   }
   // 検証用: 時刻 t における台 z の LED idx (0〜419) の状態を、
   // 描画と同じ計算で返す
@@ -5952,8 +6060,9 @@ function makeInteractive(env) {
       'odd LED#' + (plan.oddBulb + 1) + ' (panel ' + (Math.floor(plan.oddBulb / TOTAL_LEDS) + 1) + ')' +
       ' white=' + plan.whiteCount + '/420 (' + (plan.whiteFrac * 100).toFixed(1) + '%)' + ' fall=' + plan.fallSteam +
       ' aurora=' + (plan.slowDir > 0 ? 'L>R' : 'R>L') + ' (2.5 panels, resident)\n' +
-      'meter P1=2 P2=3 P3=4 P4=5 P5=6 P6=7 beats (bulbs + music box) loop=' + PAT_LOOP_S +
-      's phase=' + plan.phase + 's beat=' + Math.floor(elapsedNow - plan.phase) + '\n' +
+      'seq lengths=' + currentSequences().map(function (q) { return q.length; }).join('/') +
+      ' steps (120BPM, bulbs + music box) phase=' + plan.phase +
+      's step=' + Math.floor((elapsedNow - plan.phase) / SEQ_STEP_S) + '\n' +
       'CLIMAX at ' + plan.climaxSecs.join('s ') + 's next=' + ncStr;
   }
 
@@ -5981,6 +6090,15 @@ function makeInteractive(env) {
       strongCountAt: strongCountAt,
       patBeats: PAT_BEATS,
       patAccents: PAT_ACCENTS,
+      seqDefaults: SEQ_DEFAULTS,
+      currentSequences: currentSequences,
+      seqPanel: seqPanel,
+      seqStepAt: seqStepAt,
+      seqPulseAt: seqPulseAt,
+      seqMine: seqMine,
+      seqStepS: SEQ_STEP_S,
+      patternStep: patternStep,
+      seqPitchNames: SEQ_PITCH_NAMES,
       patLoop: PAT_LOOP_S,
       mbFreq: MB_FREQ,
       ledBaseGate: LED_BASE_GATE,
@@ -6011,7 +6129,7 @@ function makeInteractive(env) {
           audioLive: audio.live, engagement: engagement,
           finaleOn: finaleOn, bustle: bustle, waves: waves.length,
           flashes: flashes.length,
-          lastPatBeat: lastPatBeat, curElapsed: curElapsed,
+          lastPatBeat: lastPatStep, lastPatStep: lastPatStep, curElapsed: curElapsed,
           planPhase: curPlan ? curPlan.phase : -1
         };
       }
@@ -6110,10 +6228,27 @@ function makeInteractive(env) {
    * スケジュールで自律動作を続ける (フォールバック)。 */
   var ctl = null;        // /state の最新スナップショット
   var ctlOkAt = 0;       // 最後に取得成功した時点のサーバ時刻
+  // シーケンサーの強制再読み込み: /state の sequencer.reload が
+  // 変わったらページを再読み込みする (シーケンス保存・リセット・
+  // 強制再読み込みでサーバがカウンタを進める)。初回取得時は記録
+  // のみで再読み込みしない。再読み込み後は新しいカウンタを初回
+  // として記録するので、ループしない。全台同時の空白を避けるため
+  // 台番号 × 1 秒ずらす (プレビューは即時)。
+  var seqReloadSeen = null, seqReloadScheduled = false;
+  function noteSeqReload(d) {
+    if (!d || !d.sequencer || typeof d.sequencer.reload !== 'number') return;
+    if (seqReloadSeen === null) { seqReloadSeen = d.sequencer.reload; return; }
+    if (d.sequencer.reload !== seqReloadSeen && !seqReloadScheduled) {
+      seqReloadScheduled = true;
+      seqReloadSeen = d.sequencer.reload;
+      var delay = isPanelM ? (panelM + 1) * 1000 : 0;
+      setTimeout(function () { location.reload(); }, delay);
+    }
+  }
   function pollCtl() {
     fetch('/state', { cache: 'no-store' }).then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && d.exhibit && d.inter) { ctl = d; ctlOkAt = serverNow(); }
+        if (d && d.exhibit && d.inter) { ctl = d; ctlOkAt = serverNow(); noteSeqReload(d); }
       })
       .catch(function () { /* 失敗時は前回値を保持 (古くなれば自動扱い) */ });
   }
@@ -6724,6 +6859,9 @@ function makeInteractive(env) {
     dbg: document.getElementById('dbgI'),
     absNow: serverNow,
     slotInfo: slotInfoEff,
+    sequencer: function () {
+      return (ctlLive() && ctl.sequencer) ? ctl.sequencer : null;
+    },
     clockOffset: function () { return clockOffset; },
     lastRtt: function () { return lastRtt; }
   };
@@ -6746,6 +6884,9 @@ function makeInteractive(env) {
       slotInfoEff: slotInfoEff,
       ctlMessages: ctlMessages,
       ctl: function () { return ctl; },
+      noteSeqReload: noteSeqReload,
+      seqReloadSeen: function () { return seqReloadSeen; },
+      seqReloadScheduled: function () { return seqReloadScheduled; },
       ctlLive: ctlLive,
       diceView: diceView,
       diceCtl: diceCtl,

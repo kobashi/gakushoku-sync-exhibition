@@ -50,6 +50,21 @@
   ul.hist li { padding: 7px 10px; background: #0b1626; border: 1px solid #22385a;
     border-radius: 8px; margin-bottom: 6px; font-size: 15px; letter-spacing: .12em; }
   ul.hist li span { color: #9db4cc; font-size: 12.5px; letter-spacing: 0; margin-right: 10px; }
+  .seqPanels { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .seqPanels button.sel, .seqEdit button.sel { background: #6e4a1b; border-color: #a97c2f; }
+  .seqGrid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; margin-top: 8px; }
+  .seqGrid button { padding: 7px 1px; font-size: 11.5px; line-height: 1.3; border-radius: 8px; }
+  .seqGrid button small { font-size: 10px; margin-top: 1px; }
+  .seqGrid button.even { background: #16283f; }
+  .seqGrid button.rest { color: #7e93ad; }
+  .seqGrid button.sel { outline: 2px solid #ffd94d; outline-offset: -2px; }
+  .seqGrid button.playing { border-color: #ffd94d; box-shadow: inset 0 0 0 1px #ffd94d; }
+  .seqGrid button.beyond { opacity: .28; }
+  .seqEdit { display: grid; gap: 6px; }
+  .seqEdit .row { display: grid; gap: 6px; }
+  .seqEdit button { padding: 9px 4px; font-size: 13.5px; }
+  select.seqLen { border: 1px solid #33507c; border-radius: 10px; background: #0b1626;
+    color: #fff; padding: 10px; font-size: 15px; }
 </style>
 </head>
 <body>
@@ -91,6 +106,33 @@
       <button class="auto" data-cmd="inter.auto">自動に戻す<small>1日18枠の予定どおり</small></button>
     </div>
     <div class="note" style="margin-top:10px">強制開始は約10分で自動的に通常運用に戻ります。強制終了はその枠の間だけ効き、次の枠からは通常どおりです。</div>
+  </section>
+
+  <section>
+    <h2>周期演出シーケンサー</h2>
+    <button class="auto" id="seqToggleBtn" style="width:100%">シーケンサーを開く<small>各台の周期演出（音とLED明滅）を編集</small></button>
+    <div id="seqBody" style="display:none; margin-top:12px">
+      <div class="note">120 BPM（1ステップ0.5秒）、ループ長は台ごとに2〜16ステップ。各ステップは休符、または音程＋強中弱＋音色（表＝明るい／裏＝鈍い。位置によらず選べます）です。保存すると全台のページが再読み込みされ、新しいシーケンスで再生されます。</div>
+      <div class="rowlabel">台</div>
+      <div class="seqPanels" id="seqPanels"></div>
+      <div class="rowlabel">ループ長（ステップ）</div>
+      <select class="seqLen" id="seqLength"></select>
+      <span class="note" id="seqDirtyNote"></span>
+      <div class="seqGrid" id="seqGrid"></div>
+      <div class="note" style="margin-top:6px">黄色の枠が再生位置の目安です（実際の位相は枠ごとに決まります）。ステップを選ぶと下で編集でき、音もプレビュー再生されます。</div>
+      <div class="rowlabel" id="seqEditLabel">ステップ編集</div>
+      <div class="seqEdit">
+        <div class="row" id="seqPitchRow" style="grid-template-columns: repeat(7, 1fr)"></div>
+        <div class="row" id="seqAccentRow" style="grid-template-columns: repeat(3, 1fr)"></div>
+        <div class="row" id="seqTimbreRow" style="grid-template-columns: repeat(2, 1fr)"></div>
+      </div>
+      <div class="grid2" style="grid-template-columns: 1fr 1fr 1fr; margin-top:12px">
+        <button class="on" id="seqSaveBtn">保存<small>全台へ強制再読み込み</small></button>
+        <button class="auto" id="seqResetBtn">デフォルトに戻す<small>この台のみ</small></button>
+        <button class="auto" id="seqReloadBtn">強制再読み込み<small>全台のページを再読込</small></button>
+      </div>
+      <div class="err" id="seqErr"></div>
+    </div>
   </section>
 
   <section>
@@ -203,6 +245,7 @@ function render() {
     ' ／ 登録メッセージ ' + state.messages.length + ' 件</span>');
   el.innerHTML = lines.join('<br>');
   renderDice();
+  renderSequencer();
 
   var list = document.getElementById('msgList');
   list.innerHTML = '';
@@ -228,7 +271,7 @@ function refresh() {
     .catch(function () { /* 次のポーリングで再試行 */ });
 }
 
-function send(payload, errId) {
+function send(payload, errId, onOk) {
   var err = document.getElementById(errId || 'err');
   err.textContent = '';
   fetch('/control', {
@@ -241,7 +284,7 @@ function send(payload, errId) {
       return d;
     });
   }).then(function (d) {
-    state = d; render();
+    state = d; if (onOk) onOk(); render();
   }).catch(function (e) {
     err.textContent = '送信できませんでした: ' + e.message;
   });
@@ -399,6 +442,244 @@ document.getElementById('diceResetBtn').addEventListener('click', function () {
 document.getElementById('diceHistClearBtn').addEventListener('click', function () {
   if (!window.confirm('出目の履歴をすべて消去しますか？\n文字セットは変わりません。')) return;
   send({ cmd: 'dice.history.clear' }, 'diceErr');
+});
+
+
+/* ---------- 周期演出シーケンサー ----------
+ * 台ごとのシーケンス (120 BPM、1 ステップ 0.5 秒、ループ長 2〜16) を
+ * 編集する。各ステップは休符 (null) か {pitch, accent, timbre}。
+ * 保存 (seq.save) / デフォルトに戻す (seq.reset) / 強制再読み込み
+ * (seq.reload) はサーバの再読み込みカウンタを進め、各クライアントは
+ * 台番号 × 1 秒ずらしてページを再読み込みする。 */
+var SEQ_PITCHES = ['C6', 'D6', 'E6', 'G6', 'A6', 'C7'];
+var SEQ_FREQ = [1046.50, 1174.66, 1318.51, 1567.98, 1760.00, 2093.00];
+var SEQ_ACCENTS = [['strong', '強'], ['medium', '中'], ['weak', '弱']];
+var SEQ_TIMBRES = [['front', '表音色'], ['back', '裏音色']];
+var seqOpen = false;
+var seqPanel = 1;          // 編集中の台 (1〜6)
+var seqSel = 0;            // 選択中ステップ (0 始まり)
+var seqDraft = null;       // {length, steps} 編集用コピー
+var seqDirty = false;
+var seqServerJson = '';
+var seqAudioCtx = null;
+
+function seqClone(obj) { return JSON.parse(JSON.stringify(obj)); }
+function seqServerPanel() {
+  if (!state || !state.sequencer || !state.sequencer.panels) return null;
+  return state.sequencer.panels[String(seqPanel)] || null;
+}
+function seqLoadDraft() {
+  var sp = seqServerPanel();
+  seqDraft = sp ? seqClone(sp) : null;
+  seqDirty = false;
+  if (seqSel >= (seqDraft ? seqDraft.length : 0)) seqSel = 0;
+}
+function seqStepLabel(st) {
+  if (!st) return '休符';
+  var acc = st.accent === 'strong' ? '強' : st.accent === 'medium' ? '中' : '弱';
+  return st.pitch + ' ' + acc + (st.timbre === 'back' ? '裏' : '表');
+}
+function renderSequencer() {
+  if (!seqOpen) return;
+  var err = document.getElementById('seqErr');
+  if (!state || !state.sequencer) {
+    err.textContent = 'サーバがシーケンサー未対応です（sync-server.py の差し替えとサーバ再起動が必要です）';
+    return;
+  }
+  err.textContent = '';
+  // 編集中でなければサーバ側の最新をドラフトへ取り込む
+  var sj = JSON.stringify(state.sequencer.panels[String(seqPanel)]);
+  if (!seqDirty && sj !== seqServerJson) {
+    seqServerJson = sj;
+    seqLoadDraft();
+  }
+  if (!seqDraft) seqLoadDraft();
+  if (!seqDraft) return;
+  document.getElementById('seqDirtyNote').textContent =
+    seqDirty ? '（未保存の変更があります）' : '';
+  // 台切り替え
+  var pw = document.getElementById('seqPanels');
+  pw.innerHTML = '';
+  for (var p = 1; p <= 6; p++) {
+    (function (pp) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = pp + '台目';
+      if (pp === seqPanel) b.className = 'sel';
+      b.addEventListener('click', function () {
+        if (pp === seqPanel) return;
+        if (seqDirty && !window.confirm('未保存の変更を破棄して台を切り替えますか？')) return;
+        seqPanel = pp; seqSel = 0; seqServerJson = ''; seqDirty = false;
+        renderSequencer();
+      });
+      pw.appendChild(b);
+    })(p);
+  }
+  // ループ長
+  var lenSel = document.getElementById('seqLength');
+  if (!lenSel.options.length) {
+    for (var L = 2; L <= 16; L++) {
+      var o = document.createElement('option');
+      o.value = String(L); o.textContent = L + ' ステップ';
+      lenSel.appendChild(o);
+    }
+    lenSel.addEventListener('change', function () {
+      var nl = parseInt(lenSel.value, 10);
+      while (seqDraft.steps.length < nl) seqDraft.steps.push(null);
+      seqDraft.steps.length = nl;
+      seqDraft.length = nl;
+      if (seqSel >= nl) seqSel = nl - 1;
+      seqDirty = true;
+      renderSequencer();
+    });
+  }
+  lenSel.value = String(seqDraft.length);
+  // ステップグリッド (16 マス。ループ長より先は薄く表示)
+  var grid = document.getElementById('seqGrid');
+  grid.innerHTML = '';
+  for (var i = 0; i < 16; i++) {
+    (function (ii) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      var st = ii < seqDraft.length ? seqDraft.steps[ii] : null;
+      b.innerHTML = (ii + 1) + '<small>' +
+        (ii < seqDraft.length ? seqStepLabel(st) : '—') + '</small>';
+      var cls = [];
+      if (ii % 2 === 1) cls.push('even');
+      if (ii < seqDraft.length && !st) cls.push('rest');
+      if (ii === seqSel) cls.push('sel');
+      if (ii >= seqDraft.length) cls.push('beyond');
+      b.className = cls.join(' ');
+      b.setAttribute('data-step', String(ii));
+      b.disabled = ii >= seqDraft.length;
+      b.addEventListener('click', function () {
+        seqSel = ii;
+        renderSequencer();
+        seqPreview(seqDraft.steps[ii]);
+      });
+      grid.appendChild(b);
+    })(i);
+  }
+  // ステップ編集
+  var cur = seqDraft.steps[seqSel];
+  document.getElementById('seqEditLabel').textContent =
+    seqPanel + '台目 ステップ' + (seqSel + 1) + ' の編集（現在: ' + seqStepLabel(cur) + '）';
+  function editRow(elId, items, isSel, onPick) {
+    var row = document.getElementById(elId);
+    row.innerHTML = '';
+    items.forEach(function (it) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = it[1];
+      if (isSel(it[0])) b.className = 'sel';
+      b.addEventListener('click', function () { onPick(it[0]); });
+      row.appendChild(b);
+    });
+  }
+  function ensureStep() {
+    if (!seqDraft.steps[seqSel]) {
+      seqDraft.steps[seqSel] = { pitch: SEQ_PITCHES[seqPanel - 1],
+                                 accent: 'weak', timbre: 'front' };
+    }
+    return seqDraft.steps[seqSel];
+  }
+  editRow('seqPitchRow',
+    [['rest', '休符']].concat(SEQ_PITCHES.map(function (p) { return [p, p]; })),
+    function (v) { return v === 'rest' ? !cur : (cur && cur.pitch === v); },
+    function (v) {
+      if (v === 'rest') seqDraft.steps[seqSel] = null;
+      else ensureStep().pitch = v;
+      seqDirty = true; renderSequencer(); seqPreview(seqDraft.steps[seqSel]);
+    });
+  editRow('seqAccentRow', SEQ_ACCENTS,
+    function (v) { return cur && cur.accent === v; },
+    function (v) {
+      ensureStep().accent = v;
+      seqDirty = true; renderSequencer(); seqPreview(seqDraft.steps[seqSel]);
+    });
+  editRow('seqTimbreRow', SEQ_TIMBRES,
+    function (v) { return cur && cur.timbre === v; },
+    function (v) {
+      ensureStep().timbre = v;
+      seqDirty = true; renderSequencer(); seqPreview(seqDraft.steps[seqSel]);
+    });
+  seqPlayhead();
+}
+// 再生位置の目安 (サーバ時刻の 0.5 秒グリッド。実際の位相は枠ごとに
+// 決まるため、位置そのものは目安。テンポは正確)。
+function seqPlayhead() {
+  if (!seqOpen || !seqDraft || !state) return;
+  var pos = Math.floor(state.now / 500) % seqDraft.length;
+  var cells = document.querySelectorAll('#seqGrid button');
+  cells.forEach(function (c, i) {
+    if (i === pos) c.classList.add('playing'); else c.classList.remove('playing');
+  });
+}
+setInterval(function () {
+  if (seqOpen && state) { state.now += 100; seqPlayhead(); }
+}, 100);
+// 編集プレビュー: 本体 (index.html) と同じ音量・減衰・音色で鳴らす
+function seqPreview(st) {
+  if (!st) return;
+  try {
+    if (!seqAudioCtx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      seqAudioCtx = new AC();
+    }
+    if (seqAudioCtx.state === 'suspended') seqAudioCtx.resume();
+    var freq = SEQ_FREQ[SEQ_PITCHES.indexOf(st.pitch)];
+    var accIdx = st.accent === 'strong' ? 2 : st.accent === 'medium' ? 1 : 0;
+    var vol = [0.028, 0.06, 0.20][accIdx];
+    var decay = [0.7, 0.8, 2.4][accIdx];
+    if (st.timbre === 'back') { vol *= 11 / 14; decay *= 5 / 7; }
+    if (accIdx !== 2) vol *= Math.sqrt(SEQ_FREQ[0] / SEQ_FREQ[seqPanel - 1]);
+    vol *= 0.55;   // 本体の master ゲイン相当
+    var FRONT = [
+      [0.020, [[1, 1.0, 1.0], [2.0, 0.18, 0.5], [4.02, 0.12, 0.25], [9.90, 0.03, 0.1]]],
+      [0.025, [[1, 1.0, 1.0], [2.0, 0.18, 0.5], [4.02, 0.16, 0.28], [9.90, 0.04, 0.1]]],
+      [0.008, [[1, 1.0, 1.0], [2.0, 0.22, 0.55], [4.02, 0.30, 0.30], [9.90, 0.10, 0.12]]]
+    ];
+    var BACK = [0.040, [[1, 1.0, 1.0], [2.0, 0.12, 0.5], [4.02, 0.04, 0.25], [9.90, 0.01, 0.1]]];
+    var tb = st.timbre === 'back' ? BACK : FRONT[accIdx];
+    var t0 = seqAudioCtx.currentTime;
+    tb[1].forEach(function (part) {
+      var o = seqAudioCtx.createOscillator();
+      var g = seqAudioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq * part[0];
+      var d = Math.max(0.15, decay * part[2]);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, vol * part[1]), t0 + tb[0]);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+      o.connect(g); g.connect(seqAudioCtx.destination);
+      o.start(t0); o.stop(t0 + d + 0.1);
+    });
+  } catch (e) { /* プレビューは任意機能 */ }
+}
+document.getElementById('seqToggleBtn').addEventListener('click', function () {
+  seqOpen = !seqOpen;
+  document.getElementById('seqBody').style.display = seqOpen ? 'block' : 'none';
+  this.innerHTML = seqOpen
+    ? 'シーケンサーを閉じる<small>各台の周期演出（音とLED明滅）を編集</small>'
+    : 'シーケンサーを開く<small>各台の周期演出（音とLED明滅）を編集</small>';
+  if (seqOpen) { seqServerJson = ''; renderSequencer(); }
+});
+document.getElementById('seqSaveBtn').addEventListener('click', function () {
+  if (!seqDraft) return;
+  if (!window.confirm(seqPanel + '台目のシーケンスを保存しますか？\n保存すると全台のページが再読み込みされます。')) return;
+  send({ cmd: 'seq.save', panel: seqPanel,
+         length: seqDraft.length, steps: seqDraft.steps }, 'seqErr',
+       function () { seqDirty = false; seqServerJson = ''; });
+});
+document.getElementById('seqResetBtn').addEventListener('click', function () {
+  if (!window.confirm(seqPanel + '台目のシーケンスをデフォルトに戻しますか？\n全台のページが再読み込みされます。')) return;
+  send({ cmd: 'seq.reset', panel: seqPanel }, 'seqErr',
+       function () { seqDirty = false; seqServerJson = ''; });
+});
+document.getElementById('seqReloadBtn').addEventListener('click', function () {
+  if (!window.confirm('全台のページを強制再読み込みしますか？')) return;
+  send({ cmd: 'seq.reload' }, 'seqErr');
 });
 
 refresh();

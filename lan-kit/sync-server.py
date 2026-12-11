@@ -24,6 +24,10 @@
     サーバが決めて /state で配るので全台で必ず一致する。
     文字セットは台 (1〜5 台目) ごとに持ち、台別に設定できる。
     文字セットと出目の履歴は dice.json に永続化する。
+  - 周期演出シーケンサー: 台ごとのシーケンス (120 BPM、1 ステップ
+    0.5 秒、ループ長 2〜16) を seq.json に永続化し、/state で配る。
+    保存・リセット・強制再読み込みでは再読み込みカウンタを進め、
+    各クライアントにページの再読み込みを促す。
     LAN 内利用前提で認証は付けていない (README 参照)。
 
 使い方 (左端の iMac で):
@@ -229,6 +233,122 @@ def _dice_roll(now):
                    "seq": d["seq"] + 1}
 
 
+# ---------- シーケンサー (seq.json に永続化) ----------
+# 台ごとの周期演出シーケンス。1 ステップ = 0.5 秒 (120 BPM)、
+# ループ長は台ごとに 2〜16 ステップ。各ステップは休符 (None) か
+# {"pitch": 音程名, "accent": "strong"|"medium"|"weak",
+#  "timbre": "front"|"back"} (表音色 / 裏音色。位置によらず選べる)。
+# 音程は全台共通の C メジャーペンタトニック + 上オクターブ。
+# デフォルトは従来の拍子パターンの表拍を奇数ステップ (1,3,5...) に
+# 置き、従来の裏拍は「弱 + 裏音色」として直前の表拍の次の偶数
+# ステップへ 0.5 秒寄せて置く (偶数ステップが裏拍)。ループ長と
+# 周期は従来どおりで、表拍のタイミングは変わらない。
+# 再読み込みカウンタ (reload) も一緒に永続化する。保存・リセット・
+# 強制再読み込みのたびに +1 し、各クライアントはカウンタの変化を
+# 見てページを再読み込みする (初回取得時は記録のみ)。
+SEQ_FILE = os.path.join(HERE, "seq.json")
+SEQ_PITCHES = ("C6", "D6", "E6", "G6", "A6", "C7")
+SEQ_ACCENTS = ("strong", "medium", "weak")
+SEQ_TIMBRES = ("front", "back")
+SEQ_PANELS = (1, 2, 3, 4, 5, 6)
+# 従来パターン (拍単位): 2=強, 1=中, 0=弱, 3=裏 (弱+裏音色に変換)
+SEQ_DEFAULT_BEATS = [
+    [2, 3],
+    [2, 0, 3],
+    [2, 3, 1, 3],
+    [2, 3, 1, 0, 0],
+    [2, 3, 0, 1, 3, 0],
+    [2, 3, 0, 3, 1, 0, 0],
+]
+SEQ_LOCK = threading.Lock()
+
+
+def _seq_default_panel(panel):
+    beats = SEQ_DEFAULT_BEATS[panel - 1]
+    steps = [None] * (len(beats) * 2)
+    for i, acc in enumerate(beats):
+        if acc == 3:
+            # 裏拍: 直前の表拍の次の偶数ステップ (0 始まりで奇数添字)
+            steps[i * 2 - 1] = {"pitch": SEQ_PITCHES[panel - 1],
+                                "accent": "weak", "timbre": "back"}
+        else:
+            accent = "strong" if acc == 2 else "medium" if acc == 1 else "weak"
+            steps[i * 2] = {"pitch": SEQ_PITCHES[panel - 1],
+                            "accent": accent, "timbre": "front"}
+    return {"length": len(steps), "steps": steps}
+
+
+def _seq_defaults():
+    return dict((p, _seq_default_panel(p)) for p in SEQ_PANELS)
+
+
+def _valid_seq_panel(obj):
+    """シーケンス 1 台分を検証し、正規化した dict を返す。不正は None。"""
+    if not isinstance(obj, dict):
+        return None
+    length = obj.get("length")
+    steps = obj.get("steps")
+    if not isinstance(length, int_types) or isinstance(length, bool) \
+            or length < 2 or length > 16:
+        return None
+    if not isinstance(steps, list) or len(steps) != length:
+        return None
+    out = []
+    for st in steps:
+        if st is None:
+            out.append(None)
+            continue
+        if not isinstance(st, dict):
+            return None
+        pitch = st.get("pitch")
+        accent = st.get("accent")
+        timbre = st.get("timbre")
+        if pitch not in SEQ_PITCHES or accent not in SEQ_ACCENTS \
+                or timbre not in SEQ_TIMBRES:
+            return None
+        out.append({"pitch": pitch, "accent": accent, "timbre": timbre})
+    return {"length": length, "steps": out}
+
+
+def _seq_copy_panel(obj):
+    return {"length": obj["length"],
+            "steps": [dict(s) if s is not None else None
+                      for s in obj["steps"]]}
+
+
+SEQ = {"panels": _seq_defaults(), "reload": 0}
+
+
+def _seq_save():
+    data = {"panels": dict((str(p), SEQ["panels"][p]) for p in SEQ_PANELS),
+            "reload": SEQ["reload"]}
+    tmp = SEQ_FILE + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(json.dumps(data, ensure_ascii=True).encode("utf-8"))
+    os.rename(tmp, SEQ_FILE)
+
+
+def _seq_load():
+    global SEQ
+    panels = _seq_defaults()
+    reload_n = 0
+    try:
+        with open(SEQ_FILE, "rb") as f:
+            data = json.loads(f.read().decode("utf-8"))
+        raw = data.get("panels")
+        if isinstance(raw, dict):
+            for p in SEQ_PANELS:
+                v = _valid_seq_panel(raw.get(str(p)))
+                if v is not None:
+                    panels[p] = v
+        rn = data.get("reload")
+        if isinstance(rn, int_types) and not isinstance(rn, bool) and rn >= 0:
+            reload_n = rn
+    except Exception:
+        pass
+    SEQ = {"panels": panels, "reload": reload_n}
+
+
 def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
@@ -242,8 +362,12 @@ def ctl_snapshot():
                               for p in DICE_PANELS)
         dice["history"] = [{"at": h["at"], "text": h["text"]}
                             for h in DICE["history"][:DICE_HISTORY_SEND]]
+    with SEQ_LOCK:
+        sequencer = {"panels": dict(
+            (str(p), _seq_copy_panel(SEQ["panels"][p])) for p in SEQ_PANELS),
+            "reload": SEQ["reload"]}
     return {"now": now, "exhibit": exhibit, "inter": inter,
-            "messages": msgs, "dice": dice}
+            "messages": msgs, "dice": dice, "sequencer": sequencer}
 
 
 def ctl_command(data):
@@ -347,6 +471,40 @@ def ctl_command(data):
         with DICE_LOCK:
             DICE["history"] = []
             _dice_save()
+    elif cmd == "seq.save":
+        # 台単位のシーケンス保存。保存したら再読み込みカウンタを
+        # 進めて、全クライアントに再読み込みを促す (強制配信)。
+        panel = data.get("panel")
+        if not isinstance(panel, int_types) or isinstance(panel, bool) \
+                or panel not in SEQ_PANELS:
+            raise ValueError("bad panel")
+        v = _valid_seq_panel(data)
+        if v is None:
+            raise ValueError("bad sequence")
+        with SEQ_LOCK:
+            SEQ["panels"][panel] = v
+            SEQ["reload"] += 1
+            _seq_save()
+    elif cmd == "seq.reset":
+        # デフォルトに戻す。panel 指定があればその台だけ、無ければ全台。
+        # こちらも再読み込みカウンタを進める。
+        panel = data.get("panel")
+        if panel is not None and (not isinstance(panel, int_types)
+                                  or isinstance(panel, bool)
+                                  or panel not in SEQ_PANELS):
+            raise ValueError("bad panel")
+        with SEQ_LOCK:
+            if panel is None:
+                SEQ["panels"] = _seq_defaults()
+            else:
+                SEQ["panels"][panel] = _seq_default_panel(panel)
+            SEQ["reload"] += 1
+            _seq_save()
+    elif cmd == "seq.reload":
+        # シーケンスは変えず、各クライアントに再読み込みだけを促す。
+        with SEQ_LOCK:
+            SEQ["reload"] += 1
+            _seq_save()
     else:
         raise ValueError("unknown cmd")
     return ctl_snapshot()
@@ -524,6 +682,7 @@ if __name__ == "__main__":
         os.chdir(HERE)
     _msg_load()
     _dice_load()
+    _seq_load()
     _log("Serving %s on port %d (python %s)" % (HERE, PORT, sys.version.split()[0]))
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
