@@ -24,8 +24,9 @@
     サーバが決めて /state で配るので全台で必ず一致する。
     文字セットは台 (1〜5 台目) ごとに持ち、台別に設定できる。
     文字セットと出目の履歴は dice.json に永続化する。
-  - 周期演出シーケンサー: 台ごとのシーケンス (120 BPM、1 ステップ
-    0.5 秒、ループ長 2〜16) を seq.json に永続化し、/state で配る。
+  - 周期演出シーケンサー: 台ごとのシーケンスとスケール選択
+    (120 BPM、1 ステップ 0.5 秒、ループ長 2〜16) を seq.json に
+    永続化し、/state で配る。音程はスケールの度数で保持する。
     保存・リセット・強制再読み込みでは再読み込みカウンタを進め、
     各クライアントにページの再読み込みを促す。
     LAN 内利用前提で認証は付けていない (README 参照)。
@@ -236,9 +237,14 @@ def _dice_roll(now):
 # ---------- シーケンサー (seq.json に永続化) ----------
 # 台ごとの周期演出シーケンス。1 ステップ = 0.5 秒 (120 BPM)、
 # ループ長は台ごとに 2〜16 ステップ。各ステップは休符 (None) か
-# {"pitch": 音程名, "accent": "strong"|"medium"|"weak",
+# {"pitch": 度数インデックス 0〜5, "accent": "strong"|"medium"|"weak",
 #  "timbre": "front"|"back"} (表音色 / 裏音色。位置によらず選べる)。
-# 音程は全台共通の C メジャーペンタトニック + 上オクターブ。
+# 台データには scale (スケール ID) も持つ。スケールは全て C を根音と
+# する 5 音 + 上オクターブで、pitch はスケールの度数として保持する。
+# スケールを切り替えると同じ度数が新しいスケールの音程に読み替え
+# られ、旋律の形を保ったまま雰囲気が変わる。デフォルトは
+# C メジャーペンタトニック。旧形式 (pitch が音程名、scale 無し) の
+# seq.json も読み込めるよう、検証時に度数へ移行する。
 # デフォルトは従来の拍子パターンの表拍を奇数ステップ (1,3,5...) に
 # 置き、従来の裏拍は「弱 + 裏音色」として直前の表拍の次の偶数
 # ステップへ 0.5 秒寄せて置く (偶数ステップが裏拍)。ループ長と
@@ -247,7 +253,10 @@ def _dice_roll(now):
 # 強制再読み込みのたびに +1 し、各クライアントはカウンタの変化を
 # 見てページを再読み込みする (初回取得時は記録のみ)。
 SEQ_FILE = os.path.join(HERE, "seq.json")
-SEQ_PITCHES = ("C6", "D6", "E6", "G6", "A6", "C7")
+SEQ_PITCHES = ("C6", "D6", "E6", "G6", "A6", "C7")  # 旧形式の移行用
+SEQ_SCALES = ("major_pentatonic", "minor_pentatonic", "yonabuki_minor",
+              "miyako_bushi", "ryukyu", "mixolydian_pentatonic")
+SEQ_DEFAULT_SCALE = "major_pentatonic"
 SEQ_ACCENTS = ("strong", "medium", "weak")
 SEQ_TIMBRES = ("front", "back")
 SEQ_PANELS = (1, 2, 3, 4, 5, 6)
@@ -269,13 +278,13 @@ def _seq_default_panel(panel):
     for i, acc in enumerate(beats):
         if acc == 3:
             # 裏拍: 直前の表拍の次の偶数ステップ (0 始まりで奇数添字)
-            steps[i * 2 - 1] = {"pitch": SEQ_PITCHES[panel - 1],
+            steps[i * 2 - 1] = {"pitch": panel - 1,
                                 "accent": "weak", "timbre": "back"}
         else:
             accent = "strong" if acc == 2 else "medium" if acc == 1 else "weak"
-            steps[i * 2] = {"pitch": SEQ_PITCHES[panel - 1],
+            steps[i * 2] = {"pitch": panel - 1,
                             "accent": accent, "timbre": "front"}
-    return {"length": len(steps), "steps": steps}
+    return {"length": len(steps), "steps": steps, "scale": SEQ_DEFAULT_SCALE}
 
 
 def _seq_defaults():
@@ -288,8 +297,11 @@ def _valid_seq_panel(obj):
         return None
     length = obj.get("length")
     steps = obj.get("steps")
+    scale = obj.get("scale", SEQ_DEFAULT_SCALE)
     if not isinstance(length, int_types) or isinstance(length, bool) \
             or length < 2 or length > 16:
+        return None
+    if scale not in SEQ_SCALES:
         return None
     if not isinstance(steps, list) or len(steps) != length:
         return None
@@ -303,17 +315,25 @@ def _valid_seq_panel(obj):
         pitch = st.get("pitch")
         accent = st.get("accent")
         timbre = st.get("timbre")
-        if pitch not in SEQ_PITCHES or accent not in SEQ_ACCENTS \
-                or timbre not in SEQ_TIMBRES:
+        # pitch は度数インデックス 0〜5。旧形式の音程名も受けて移行する
+        if isinstance(pitch, int_types) and not isinstance(pitch, bool) \
+                and 0 <= pitch <= 5:
+            degree = int(pitch)
+        elif pitch in SEQ_PITCHES:
+            degree = SEQ_PITCHES.index(pitch)
+        else:
             return None
-        out.append({"pitch": pitch, "accent": accent, "timbre": timbre})
-    return {"length": length, "steps": out}
+        if accent not in SEQ_ACCENTS or timbre not in SEQ_TIMBRES:
+            return None
+        out.append({"pitch": degree, "accent": accent, "timbre": timbre})
+    return {"length": length, "steps": out, "scale": scale}
 
 
 def _seq_copy_panel(obj):
     return {"length": obj["length"],
             "steps": [dict(s) if s is not None else None
-                      for s in obj["steps"]]}
+                      for s in obj["steps"]],
+            "scale": obj.get("scale", SEQ_DEFAULT_SCALE)}
 
 
 SEQ = {"panels": _seq_defaults(), "reload": 0}

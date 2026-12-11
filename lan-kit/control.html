@@ -112,9 +112,11 @@
     <h2>周期演出シーケンサー</h2>
     <button class="auto" id="seqToggleBtn" style="width:100%">シーケンサーを開く<small>各台の周期演出（音とLED明滅）を編集</small></button>
     <div id="seqBody" style="display:none; margin-top:12px">
-      <div class="note">120 BPM（1ステップ0.5秒）、ループ長は台ごとに2〜16ステップ。各ステップは休符、または音程＋強中弱＋音色（表＝明るい／裏＝鈍い。位置によらず選べます）です。保存すると全台のページが再読み込みされ、新しいシーケンスで再生されます。</div>
+      <div class="note">120 BPM（1ステップ0.5秒）、ループ長は台ごとに2〜16ステップ。各ステップは休符、または音程（スケールの度数）＋強中弱＋音色（表＝明るい／裏＝鈍い。位置によらず選べます）です。スケールは台ごとに切り替えられ、同じ度数が新しいスケールの音程に読み替えられます。保存すると全台のページが再読み込みされ、新しいシーケンスで再生されます。</div>
       <div class="rowlabel">台</div>
       <div class="seqPanels" id="seqPanels"></div>
+      <div class="rowlabel">スケール（この台）</div>
+      <select class="seqLen" id="seqScale" style="max-width:100%"></select>
       <div class="rowlabel">ループ長（ステップ）</div>
       <select class="seqLen" id="seqLength"></select>
       <span class="note" id="seqDirtyNote"></span>
@@ -446,13 +448,46 @@ document.getElementById('diceHistClearBtn').addEventListener('click', function (
 
 
 /* ---------- 周期演出シーケンサー ----------
- * 台ごとのシーケンス (120 BPM、1 ステップ 0.5 秒、ループ長 2〜16) を
- * 編集する。各ステップは休符 (null) か {pitch, accent, timbre}。
+ * 台ごとのシーケンス (120 BPM、1 ステップ 0.5 秒、ループ長 2〜16) と
+ * スケール選択を編集する。各ステップは休符 (null) か
+ * {pitch: 度数 0〜5, accent, timbre}。スケールを切り替えると同じ
+ * 度数が新しいスケールの音程に読み替えられる。
  * 保存 (seq.save) / デフォルトに戻す (seq.reset) / 強制再読み込み
  * (seq.reload) はサーバの再読み込みカウンタを進め、各クライアントは
  * 台番号 × 1 秒ずらしてページを再読み込みする。 */
-var SEQ_PITCHES = ['C6', 'D6', 'E6', 'G6', 'A6', 'C7'];
-var SEQ_FREQ = [1046.50, 1174.66, 1318.51, 1567.98, 1760.00, 2093.00];
+var SEQ_PITCHES = ['C6', 'D6', 'E6', 'G6', 'A6', 'C7']; // 旧形式の移行用
+var SEQ_SCALES = [
+  { id: 'major_pentatonic', name: 'メジャーペンタトニック',
+    offsets: [0, 2, 4, 7, 9, 12],
+    notes: ['C6', 'D6', 'E6', 'G6', 'A6', 'C7'] },
+  { id: 'minor_pentatonic', name: 'マイナーペンタトニック',
+    offsets: [0, 3, 5, 7, 10, 12],
+    notes: ['C6', 'E♭6', 'F6', 'G6', 'B♭6', 'C7'] },
+  { id: 'yonabuki_minor', name: 'ヨナ抜き短音階',
+    offsets: [0, 2, 3, 7, 9, 12],
+    notes: ['C6', 'D6', 'E♭6', 'G6', 'A6', 'C7'] },
+  { id: 'miyako_bushi', name: '都節音階',
+    offsets: [0, 1, 5, 7, 8, 12],
+    notes: ['C6', 'D♭6', 'F6', 'G6', 'A♭6', 'C7'] },
+  { id: 'ryukyu', name: '琉球音階',
+    offsets: [0, 4, 5, 7, 11, 12],
+    notes: ['C6', 'E6', 'F6', 'G6', 'B6', 'C7'] },
+  { id: 'mixolydian_pentatonic', name: 'ミクソリディアン・ペンタトニック',
+    offsets: [0, 2, 4, 7, 10, 12],
+    notes: ['C6', 'D6', 'E6', 'G6', 'B♭6', 'C7'] }
+];
+var SEQ_DEFAULT_SCALE = 'major_pentatonic';
+function seqScaleOf(draft) {
+  var id = draft && draft.scale ? draft.scale : SEQ_DEFAULT_SCALE;
+  for (var i = 0; i < SEQ_SCALES.length; i++) {
+    if (SEQ_SCALES[i].id === id) return SEQ_SCALES[i];
+  }
+  return SEQ_SCALES[0];
+}
+function seqDegreeFreq(scale, degree) {
+  var f = 1046.50 * Math.pow(2, scale.offsets[degree] / 12);
+  return Math.round(f * 100) / 100;
+}
 var SEQ_ACCENTS = [['strong', '強'], ['medium', '中'], ['weak', '弱']];
 var SEQ_TIMBRES = [['front', '表音色'], ['back', '裏音色']];
 var seqOpen = false;
@@ -471,13 +506,23 @@ function seqServerPanel() {
 function seqLoadDraft() {
   var sp = seqServerPanel();
   seqDraft = sp ? seqClone(sp) : null;
+  if (seqDraft) {
+    // 旧形式 (scale 無し / pitch が音程名) を度数インデックスへ移行
+    if (!seqDraft.scale) seqDraft.scale = SEQ_DEFAULT_SCALE;
+    seqDraft.steps.forEach(function (st) {
+      if (st && typeof st.pitch !== 'number') {
+        st.pitch = SEQ_PITCHES.indexOf(st.pitch);
+      }
+    });
+  }
   seqDirty = false;
   if (seqSel >= (seqDraft ? seqDraft.length : 0)) seqSel = 0;
 }
 function seqStepLabel(st) {
   if (!st) return '休符';
   var acc = st.accent === 'strong' ? '強' : st.accent === 'medium' ? '中' : '弱';
-  return st.pitch + ' ' + acc + (st.timbre === 'back' ? '裏' : '表');
+  var note = seqScaleOf(seqDraft).notes[st.pitch] || '?';
+  return note + ' ' + acc + (st.timbre === 'back' ? '裏' : '表');
 }
 function renderSequencer() {
   if (!seqOpen) return;
@@ -515,6 +560,23 @@ function renderSequencer() {
       pw.appendChild(b);
     })(p);
   }
+  // スケール選択 (台ごと。切り替えると度数が読み替えられ、表示も追随)
+  var scaleSel = document.getElementById('seqScale');
+  if (!scaleSel.options.length) {
+    SEQ_SCALES.forEach(function (sc) {
+      var o = document.createElement('option');
+      o.value = sc.id;
+      o.textContent = sc.name + '（' + sc.notes.join('・') + '）';
+      scaleSel.appendChild(o);
+    });
+    scaleSel.addEventListener('change', function () {
+      seqDraft.scale = scaleSel.value;
+      seqDirty = true;
+      renderSequencer();
+      seqPreviewScale();
+    });
+  }
+  scaleSel.value = seqScaleOf(seqDraft).id;
   // ループ長
   var lenSel = document.getElementById('seqLength');
   if (!lenSel.options.length) {
@@ -578,13 +640,14 @@ function renderSequencer() {
   }
   function ensureStep() {
     if (!seqDraft.steps[seqSel]) {
-      seqDraft.steps[seqSel] = { pitch: SEQ_PITCHES[seqPanel - 1],
+      seqDraft.steps[seqSel] = { pitch: seqPanel - 1,
                                  accent: 'weak', timbre: 'front' };
     }
     return seqDraft.steps[seqSel];
   }
   editRow('seqPitchRow',
-    [['rest', '休符']].concat(SEQ_PITCHES.map(function (p) { return [p, p]; })),
+    [['rest', '休符']].concat(seqScaleOf(seqDraft).notes.map(
+      function (n, d) { return [d, n]; })),
     function (v) { return v === 'rest' ? !cur : (cur && cur.pitch === v); },
     function (v) {
       if (v === 'rest') seqDraft.steps[seqSel] = null;
@@ -618,8 +681,15 @@ function seqPlayhead() {
 setInterval(function () {
   if (seqOpen && state) { state.now += 100; seqPlayhead(); }
 }, 100);
+// スケール変更時のプレビュー: そのスケールの音を度数順に鳴らす
+function seqPreviewScale() {
+  if (!seqDraft) return;
+  for (var d = 0; d < 6; d++) {
+    seqPreview({ pitch: d, accent: 'medium', timbre: 'front' }, d * 0.18);
+  }
+}
 // 編集プレビュー: 本体 (index.html) と同じ音量・減衰・音色で鳴らす
-function seqPreview(st) {
+function seqPreview(st, delaySec) {
   if (!st) return;
   try {
     if (!seqAudioCtx) {
@@ -628,12 +698,12 @@ function seqPreview(st) {
       seqAudioCtx = new AC();
     }
     if (seqAudioCtx.state === 'suspended') seqAudioCtx.resume();
-    var freq = SEQ_FREQ[SEQ_PITCHES.indexOf(st.pitch)];
+    var freq = seqDegreeFreq(seqScaleOf(seqDraft), st.pitch);
     var accIdx = st.accent === 'strong' ? 2 : st.accent === 'medium' ? 1 : 0;
     var vol = [0.028, 0.06, 0.20][accIdx];
     var decay = [0.7, 0.8, 2.4][accIdx];
     if (st.timbre === 'back') { vol *= 11 / 14; decay *= 5 / 7; }
-    if (accIdx !== 2) vol *= Math.sqrt(SEQ_FREQ[0] / SEQ_FREQ[seqPanel - 1]);
+    if (accIdx !== 2) vol *= Math.sqrt(1046.50 / freq); // 音域補正 (実音)
     vol *= 0.55;   // 本体の master ゲイン相当
     var FRONT = [
       [0.020, [[1, 1.0, 1.0], [2.0, 0.18, 0.5], [4.02, 0.12, 0.25], [9.90, 0.03, 0.1]]],
@@ -642,7 +712,7 @@ function seqPreview(st) {
     ];
     var BACK = [0.040, [[1, 1.0, 1.0], [2.0, 0.12, 0.5], [4.02, 0.04, 0.25], [9.90, 0.01, 0.1]]];
     var tb = st.timbre === 'back' ? BACK : FRONT[accIdx];
-    var t0 = seqAudioCtx.currentTime;
+    var t0 = seqAudioCtx.currentTime + (delaySec || 0);
     tb[1].forEach(function (part) {
       var o = seqAudioCtx.createOscillator();
       var g = seqAudioCtx.createGain();
@@ -668,7 +738,7 @@ document.getElementById('seqToggleBtn').addEventListener('click', function () {
 document.getElementById('seqSaveBtn').addEventListener('click', function () {
   if (!seqDraft) return;
   if (!window.confirm(seqPanel + '台目のシーケンスを保存しますか？\n保存すると全台のページが再読み込みされます。')) return;
-  send({ cmd: 'seq.save', panel: seqPanel,
+  send({ cmd: 'seq.save', panel: seqPanel, scale: seqScaleOf(seqDraft).id,
          length: seqDraft.length, steps: seqDraft.steps }, 'seqErr',
        function () { seqDirty = false; seqServerJson = ''; });
 });

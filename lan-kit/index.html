@@ -4438,7 +4438,9 @@ function makeInteractive(env) {
   /* ---------- 周期演出シーケンサー ----------
    * 120 BPM、1 ステップ = 0.5 秒。ループ長は台ごとに 2〜16 ステップ。
    * 各ステップは休符 (null) か {pitch, accent, timbre}:
-   *   pitch  = スケール添字 0〜5 (C6 D6 E6 G6 A6 C7、全台共通)
+   *   pitch  = スケールの度数インデックス 0〜5。スケールは台ごとに
+   *            選べ (全て C 根音の 5 音 + 上オクターブ)、切り替えると
+   *            同じ度数が新しいスケールの音程に読み替えられる
    *   accent = 2=強 / 1=中 / 0=弱
    *   timbre = 0=表音色 (明るい倍音) / 1=裏音色 (鈍い倍音)。
    *            ステップ位置 (奇数/偶数) によらずどちらも選べる。
@@ -4451,8 +4453,39 @@ function makeInteractive(env) {
    * 揃う。ループ長を変えてもクライマックスはスケジュールどおり
    * 発生する (全台一致の性質はデフォルト前提)。 */
   var SEQ_STEP_S = 0.5;
-  var SEQ_PITCH_NAMES = ['C6', 'D6', 'E6', 'G6', 'A6', 'C7'];
-  // スケール周波数。デフォルト音程は台1=C6 … 台6=C7 (台1 のオクターブ上)。
+  var SEQ_PITCH_NAMES = ['C6', 'D6', 'E6', 'G6', 'A6', 'C7']; // 旧形式の移行用
+  // スケール定義 (全て C 根音、5 音 + 上オクターブ)。offsets は
+  // C6 からの半音数。デフォルトはメジャーペンタトニックで、
+  // デフォルト音程は台1=C6 … 台6=C7 (台1 のオクターブ上)。
+  var SEQ_SCALES = [
+    { id: 'major_pentatonic', name: 'メジャーペンタトニック',
+      offsets: [0, 2, 4, 7, 9, 12],
+      notes: ['C6', 'D6', 'E6', 'G6', 'A6', 'C7'] },
+    { id: 'minor_pentatonic', name: 'マイナーペンタトニック',
+      offsets: [0, 3, 5, 7, 10, 12],
+      notes: ['C6', 'E♭6', 'F6', 'G6', 'B♭6', 'C7'] },
+    { id: 'yonabuki_minor', name: 'ヨナ抜き短音階',
+      offsets: [0, 2, 3, 7, 9, 12],
+      notes: ['C6', 'D6', 'E♭6', 'G6', 'A6', 'C7'] },
+    { id: 'miyako_bushi', name: '都節音階',
+      offsets: [0, 1, 5, 7, 8, 12],
+      notes: ['C6', 'D♭6', 'F6', 'G6', 'A♭6', 'C7'] },
+    { id: 'ryukyu', name: '琉球音階',
+      offsets: [0, 4, 5, 7, 11, 12],
+      notes: ['C6', 'E6', 'F6', 'G6', 'B6', 'C7'] },
+    { id: 'mixolydian_pentatonic', name: 'ミクソリディアン・ペンタトニック',
+      offsets: [0, 2, 4, 7, 10, 12],
+      notes: ['C6', 'D6', 'E6', 'G6', 'B♭6', 'C7'] }
+  ];
+  var SEQ_SCALE_BASE_FREQ = 1046.50; // C6
+  // 度数 -> 周波数。0.01Hz に丸める (デフォルトのメジャーでは
+  // 従来の周波数表 [1046.50, 1174.66, ...] と完全に一致する)。
+  function seqScaleFreq(scaleIdx, degree) {
+    var sc = SEQ_SCALES[scaleIdx] || SEQ_SCALES[0];
+    var f = SEQ_SCALE_BASE_FREQ * Math.pow(2, sc.offsets[degree] / 12);
+    return Math.round(f * 100) / 100;
+  }
+  // 互換用: メジャーペンタトニックの周波数表
   var MB_FREQ = [1046.50, 1174.66, 1318.51, 1567.98, 1760.00, 2093.00];
   var SEQ_DEFAULTS = (function () {
     var out = [];
@@ -4468,7 +4501,7 @@ function makeInteractive(env) {
           steps[i * 2] = { pitch: z, accent: a, timbre: 0 };
         }
       }
-      out.push({ length: steps.length, steps: steps });
+      out.push({ length: steps.length, steps: steps, scale: 0 });
     }
     return out;
   })();
@@ -4479,11 +4512,25 @@ function makeInteractive(env) {
         obj.length < 2 || obj.length > 16 || obj.steps.length !== obj.length) {
       return SEQ_DEFAULTS[z];
     }
+    // スケール ID -> 添字。scale 無し (旧形式) はデフォルト扱い、
+    // 不正な ID は台ごとデフォルトにフォールバックする
+    var scaleIdx = 0;
+    if (obj.scale !== undefined && obj.scale !== null) {
+      scaleIdx = -1;
+      for (var s = 0; s < SEQ_SCALES.length; s++) {
+        if (SEQ_SCALES[s].id === obj.scale) { scaleIdx = s; break; }
+      }
+      if (scaleIdx < 0) return SEQ_DEFAULTS[z];
+    }
     var steps = [];
     for (var i = 0; i < obj.length; i++) {
       var st = obj.steps[i];
       if (st === null) { steps.push(null); continue; }
-      var pi = SEQ_PITCH_NAMES.indexOf(st && st.pitch);
+      // pitch は度数インデックス 0〜5。旧形式の音程名も受けて移行する
+      var pi = (st && typeof st.pitch === 'number' &&
+                st.pitch >= 0 && st.pitch <= 5 &&
+                Math.floor(st.pitch) === st.pitch)
+               ? st.pitch : SEQ_PITCH_NAMES.indexOf(st && st.pitch);
       var ac = st && st.accent === 'strong' ? 2 :
                st && st.accent === 'medium' ? 1 :
                st && st.accent === 'weak' ? 0 : -1;
@@ -4492,7 +4539,7 @@ function makeInteractive(env) {
       if (pi < 0 || ac < 0 || tb < 0) return SEQ_DEFAULTS[z];
       steps.push({ pitch: pi, accent: ac, timbre: tb });
     }
-    return { length: obj.length, steps: steps };
+    return { length: obj.length, steps: steps, scale: scaleIdx };
   }
   var seqCacheRaw = undefined, seqCacheVal = null;
   function currentSequences() {
@@ -4987,8 +5034,9 @@ function makeInteractive(env) {
   // まるごと無音 (パターンの形が音だけでも聞き取れるように)。
   // 音量と減衰はアクセントで決まり (強 0.20 / 2.4 秒、中 0.06 / 0.8 秒、
   // 弱 0.028 / 0.7 秒)、裏音色では係数を掛けて控えめにする。
-  // 中・弱 (表裏とも) には音域補正 sqrt(C6 / 自台のデフォルト周波数)
-  // を掛け、高音台ほど控えめにする (台6 は約 0.71 倍)。強は補正なし。
+  // 中・弱 (表裏とも) には音域補正 sqrt(C6 / 実際に鳴る音の周波数)
+  // を掛け、高音ほど控えめにする (C7 で約 0.71 倍)。強は補正なし。
+  // 周波数は台のスケールとステップの度数から決まる。
   // クライマックス直前 30 秒は間引きを無効化する。導入フレーズの間
   // (elapsed < 6 秒) と、取りこぼした古いステップは鳴らさない。
   function patternStep(stepIdx, plan, seed, elapsedS) {
@@ -5005,11 +5053,12 @@ function makeInteractive(env) {
       var cyc = Math.floor(stepIdx / seq.length);
       var preCx = stepIdx >= -PAT_PRE_CLIMAX_S / SEQ_STEP_S && stepIdx < 0;
       if (!preCx && !patternCycleOn(z, seed, cyc)) continue;
+      var freq = seqScaleFreq(seq.scale || 0, step.pitch);
       var vol = MB_VOL[step.accent] * (isPanel ? 1 : 0.5);
       if (step.timbre === 1) vol *= MB_BACK_VOL_K;
-      if (step.accent !== 2) vol *= Math.sqrt(MB_FREQ[0] / MB_FREQ[z]); // 音域補正
+      if (step.accent !== 2) vol *= Math.sqrt(SEQ_SCALE_BASE_FREQ / freq); // 音域補正
       var decay = MB_DECAY[step.accent] * (step.timbre === 1 ? MB_BACK_DECAY_K : 1);
-      musicBox(MB_FREQ[step.pitch], vol, 0, decay, step.accent, step.timbre);
+      musicBox(freq, vol, 0, decay, step.accent, step.timbre);
     }
   }
   function noteOwner(idx) { return ((idx % PANELS) + PANELS) % PANELS; }
@@ -6099,6 +6148,8 @@ function makeInteractive(env) {
       seqStepS: SEQ_STEP_S,
       patternStep: patternStep,
       seqPitchNames: SEQ_PITCH_NAMES,
+      seqScales: SEQ_SCALES,
+      seqScaleFreq: seqScaleFreq,
       patLoop: PAT_LOOP_S,
       mbFreq: MB_FREQ,
       ledBaseGate: LED_BASE_GATE,
