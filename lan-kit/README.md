@@ -377,6 +377,40 @@ Python はスクリプトファイルを開けないと終了コード 2 で終�
    `launchctl load ~/Library/LaunchAgents/com.kobashi.syncexhibition.plist`。
 3. `curl http://192.168.211.4:8000/time` で時刻の数値が返れば復旧完了。
 
+### 実例: 終了コード 72 でサーバが起動しなかった（2026-12-11）
+
+朝の自動起動でサーバが立ち上がらず、`launchctl list` では PID が「-」、
+終了コードが **72** だった。err.log には
+「unable to find utility "python3"」が繰り返し記録されていた
+（KeepAlive が再試行するたびに積み上がる）。一見「Python 3 が消えた」
+ように見えたが、python.org 版 Python 3 本体（`/usr/local/bin/python3`）は
+無事で、ターミナルで `python3` が見つからなかったのは PATH に
+`/usr/local/bin` が通っていなかっただけだった。
+
+原因は、LaunchAgent の plist が `/usr/bin/python3` を指していたこと。
+Catalina の `/usr/bin/python3` はコマンドラインツール未導入だと実体が無い
+xcrun スタブで、起動のたびに上記エラーで終了コード 72 になる。
+手動起動でサーバを回している間はこの不備が見えず、自動起動の
+タイミングで初めて表面化した。
+
+対処:
+
+1. PATH を通してインストールスクリプトを再実行し、検出に本物の
+   Python 3 を掴ませて plist を再生成する:
+   `PATH="/usr/local/bin:$PATH" bash ~/sync-exhibition/install-server.sh`
+   （現在の install-server.sh は検出前に PATH へ `/usr/local/bin` を
+   前置し、候補を実際に起動してバージョン確認できたものだけ採用する
+   よう硬化済み。`/usr/bin/python3` は最後の候補に回してある。）
+2. plist の ProgramArguments が `/usr/local/bin/python3` になっている
+   ことを確認する:
+   `grep -A4 ProgramArguments ~/Library/LaunchAgents/com.kobashi.syncexhibition.plist`
+3. `launchctl list | grep syncexhibition` で PID が出ることと、
+   `curl http://192.168.211.4:8000/time` で時刻の数値が返ることを確認する。
+
+教訓: 手動起動で回っていると自動起動設定の不備が見えない。
+設定を変えたら再起動テスト（自動ログイン後に手で何もせずサーバが
+応答するか）で確認すること。
+
 ### サーバ機だけ Automator の構成が違う
 
 サーバ機の Automator「Chrome全画面」が呼ぶスクリプトは

@@ -65,8 +65,10 @@ PORT = 8000
 
 try:
     str_types = basestring  # noqa: F821  (Python 2: json は unicode を返す)
+    int_types = (int, long)  # noqa: F821  (Python 2: epoch ms は long になる)
 except NameError:
     str_types = str
+    int_types = (int,)
 
 
 def _log(text):
@@ -81,7 +83,7 @@ SENSE_STALE_MS = 10000  # これより古い値は GET で返さない
 
 
 def _is_number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, int_types + (float,)) and not isinstance(v, bool)
 
 
 def _clamp01(v):
@@ -124,8 +126,8 @@ MSGS = {"nextId": 1, "items": []}   # items: [{"id": int, "text": str}]
 
 def _msg_save():
     tmp = MSG_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(json.dumps(MSGS, ensure_ascii=False))
+    with open(tmp, "wb") as f:
+        f.write(json.dumps(MSGS, ensure_ascii=False).encode("utf-8"))
     os.rename(tmp, MSG_FILE)
 
 
@@ -138,10 +140,10 @@ def _msg_load():
         for it in data.get("items", []):
             text = it.get("text")
             mid = it.get("id")
-            if isinstance(text, str_types) and text and isinstance(mid, int):
+            if isinstance(text, str_types) and text and isinstance(mid, int_types):
                 items.append({"id": mid, "text": text[:MSG_MAX_LEN]})
         nxt = data.get("nextId")
-        if not isinstance(nxt, int) or nxt < 1:
+        if not isinstance(nxt, int_types) or nxt < 1:
             nxt = (max([i["id"] for i in items]) + 1) if items else 1
         MSGS = {"nextId": nxt, "items": items[:MSG_MAX_ITEMS]}
     except Exception:
@@ -177,8 +179,8 @@ DICE = {"panels": _default_panels(), "history": []}  # history: 新しい順
 
 def _dice_save():
     tmp = DICE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(json.dumps(DICE, ensure_ascii=False))
+    with open(tmp, "wb") as f:
+        f.write(json.dumps(DICE, ensure_ascii=False).encode("utf-8"))
     os.rename(tmp, DICE_FILE)
 
 
@@ -203,9 +205,9 @@ def _dice_load():
             at = h.get("at")
             text = h.get("text")
             idx = h.get("idx")
-            if isinstance(at, int) and isinstance(text, str_types) and \
+            if isinstance(at, int_types) and isinstance(text, str_types) and \
                     isinstance(idx, list) and len(idx) == 5 and \
-                    all(isinstance(i, int) and 0 <= i <= 5 for i in idx):
+                    all(isinstance(i, int_types) and 0 <= i <= 5 for i in idx):
                 history.append({"at": at, "idx": list(idx), "text": text})
         DICE = {"panels": panels, "history": history[:DICE_HISTORY_MAX]}
     except Exception:
@@ -293,7 +295,7 @@ def ctl_command(data):
             _msg_save()
     elif cmd == "msg.del":
         mid = data.get("id")
-        if not isinstance(mid, int) or isinstance(mid, bool):
+        if not isinstance(mid, int_types) or isinstance(mid, bool):
             raise ValueError("bad id")
         with MSG_LOCK:
             before = len(MSGS["items"])

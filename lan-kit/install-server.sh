@@ -30,14 +30,33 @@ if [ ! -f "$KIT_DIR/sync-server.py" ] || [ ! -f "$KIT_DIR/index.html" ]; then
 fi
 
 # --- 1. python の確認 (3 が実体として動けば 3、無ければ標準の 2.7 で動かす) ---
-# sync-server.py は 2.7 / 3.x 両対応。Catalina の /usr/bin/python3 は
-# コマンドラインツール未導入だと実体が無いスタブなので、実際に起動できるかで判定する。
+# sync-server.py は 2.7 / 3.x 両対応。
+# 注意 (2026-12-11 の実例): Catalina の /usr/bin/python3 はコマンドライン
+# ツール未導入だと実体が無い xcrun スタブで、起動のたびに
+# 「unable to find utility "python3"」で終了コード 72 になる。LaunchAgent が
+# これを指すと KeepAlive の再試行で err.log に繰り返し記録される。
+# 対策として、候補は実際に起動してメジャーバージョンまで確認できたものだけ
+# 採用し、/usr/bin/python3 は最後の 3 系候補に回す。また、ターミナルの
+# PATH に /usr/local/bin が通っていないと python.org 版 python3 を検出
+# できないため、検出前に PATH へ前置する。
+PATH="/usr/local/bin:$PATH"
+export PATH
+
+# 候補が「実行できて、メジャーバージョンが期待どおり」か確認する
+py_ok() {
+  # $1 = 候補パス, $2 = 期待するメジャーバージョン
+  [ -n "$1" ] && [ -x "$1" ] || return 1
+  "$1" -c "import sys; sys.exit(0 if sys.version_info[0] == $2 else 1)" >/dev/null 2>&1
+}
+
 PYBIN=""
-if /usr/bin/python3 -c 'import sys' >/dev/null 2>&1; then
-  PYBIN="/usr/bin/python3"
-elif command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
-  PYBIN="$(command -v python3)"
-elif /usr/bin/python -c 'import sys' >/dev/null 2>&1; then
+for cand in /usr/local/bin/python3 "$(command -v python3 2>/dev/null || true)" /usr/bin/python3; do
+  if py_ok "$cand" 3; then
+    PYBIN="$cand"
+    break
+  fi
+done
+if [ -z "$PYBIN" ] && py_ok /usr/bin/python 2; then
   PYBIN="/usr/bin/python"
 fi
 if [ -z "$PYBIN" ]; then
