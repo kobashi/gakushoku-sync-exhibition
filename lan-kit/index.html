@@ -4796,15 +4796,35 @@ function makeInteractive(env) {
   }
   // オルゴール: 周期パターン専用の音色 (ハンドベルとは別)。
   // 基音 + 高次倍音 (2x / 4x / 10x) が高音ほど速く減衰するキラッとした音。
-  // アタックは約 12ms の直線ランプで少し柔らかくし、ベルと同じく
-  // 再生直後は拍手検出にガード窓を置く (狭帯域の音なので平坦度条件でも
-  // 拍手とは判定されない。二重の安全策)。
-  function musicBox(freq, vol, delaySec, decay) {
+  // 音色とアタックはアクセントで変える (実機試聴で「強拍以外の拍が
+  // 目立って拍子が感じ取りにくい」「中拍が裏拍に聞こえない」との
+  // 報告を受けての調整)。全アクセント同一音色・同一アタックだと、
+  // 弱・中拍にも強拍と同じ明るい「ピン」という立ち上がりが乗り、
+  // 音量差 (強:弱 = 14dB) の割にオンセットが突出して聞こえた。
+  // 特に高音台では 4x 倍音が 7〜8.4kHz の、他台の音にマスクされ
+  // ない帯域で鳴るため、弱拍の立ち上がりが露出する。そこで:
+  //   強 = 明るい倍音 + 鋭いアタック (8ms) で際立たせる
+  //   中 = 倍音を大きく落とし、柔らかいアタック (40ms) と短い減衰で
+  //        ゴースト的な裏拍にする (ピーク音量の順序 強 > 中 > 弱 は
+  //        保つが、オンセットの際立ちは意図的に弱拍以下へ落とす)
+  //   弱 = 倍音を落とし、アタックも少し柔らかく (20ms) して背景へ
+  // ベルと同じく再生直後は拍手検出にガード窓を置く (狭帯域の音
+  // なので平坦度条件でも拍手とは判定されない。二重の安全策)。
+  var MB_TIMBRE = [
+    // 弱: [アタック秒, [[倍率, 音量比, 減衰比], ...]]
+    [0.020, [[1, 1.0, 1.0], [2.0, 0.18, 0.5], [4.02, 0.12, 0.25], [9.90, 0.03, 0.1]]],
+    // 中: 裏拍 (ゴースト)。最も鈍く・柔らかく・短く
+    [0.040, [[1, 1.0, 1.0], [2.0, 0.15, 0.5], [4.02, 0.08, 0.25], [9.90, 0.02, 0.1]]],
+    // 強: 明るく鋭く
+    [0.008, [[1, 1.0, 1.0], [2.0, 0.22, 0.55], [4.02, 0.30, 0.30], [9.90, 0.10, 0.12]]]
+  ];
+  function musicBox(freq, vol, delaySec, decay, accent) {
     if (!audio.ctx || !audio.live) return;
     var t0 = audio.ctx.currentTime + (delaySec || 0);
     var gUntil = env.absNow() + (delaySec || 0) * 1000 + 300;
     if (gUntil > sensor.clapSt.guardUntil) sensor.clapSt.guardUntil = gUntil;
-    var parts = [[1, 1.0, 1.0], [2.0, 0.22, 0.55], [4.02, 0.30, 0.30], [9.90, 0.10, 0.12]];
+    var timbre = MB_TIMBRE[accent === 2 ? 2 : accent === 1 ? 1 : 0];
+    var attack = timbre[0], parts = timbre[1];
     for (var i = 0; i < parts.length; i++) {
       var o = audio.ctx.createOscillator();
       var g = audio.ctx.createGain();
@@ -4812,7 +4832,7 @@ function makeInteractive(env) {
       o.frequency.value = freq * parts[i][0];
       var d = Math.max(0.15, decay * parts[i][2]);
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.linearRampToValueAtTime(Math.max(0.0002, vol * parts[i][1]), t0 + 0.012);
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, vol * parts[i][1]), t0 + attack);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
       o.connect(g); g.connect(audio.master);
       o.start(t0); o.stop(t0 + d + 0.1);
@@ -4845,9 +4865,15 @@ function makeInteractive(env) {
   // では全台分を半分の音量で)。間引きは周期単位: 鳴らすと決まった
   // 周期では強・中・弱の全音が欠けずに鳴り、鳴らさない周期は周期
   // まるごと無音 (弱拍だけが落ちて強・弱の形が崩れないように)。
-  // 音量と減衰は 強 0.20 / 2.4 秒、中 0.08 / 1.1 秒、弱 0.04 / 0.9 秒。
-  // 順序は強 > 中 > 弱を維持しつつ差を広げる: 強拍を際立たせ、中拍は
-  // 裏拍らしく控えめに短く、弱拍はやや弱める程度にとどめる
+  // 音量と減衰は 強 0.20 / 2.4 秒、中 0.045 / 0.55 秒、弱 0.028 / 0.7 秒。
+  // ピーク音量の順序は強 > 中 > 弱を維持するが、差をさらに広げ、
+  // 音色・アタックもアクセントで変える (musicBox 参照): 中拍は
+  // ピークこそ弱拍より上でも、柔らかいアタック・短い減衰・鈍い
+  // 音色でオンセットの際立ちを弱拍以下に落としたゴースト的な
+  // 裏拍にする。加えて中・弱拍には音域補正 sqrt(C6 / 自台の周波数)
+  // を掛け、高音台ほど控えめにする (台6 の弱拍は約 0.71 倍。
+  // C7 は聴感上突出しやすく、補正なしでは弱拍が露出していた)。
+  // 強拍は全台 0.20 のまま際立たせる
   // (LED 側は逆に、全位置がしっかり光る土台 + 強拍の上乗せにしてある)。
   // クライマックス直前 (拍 0 の手前 PAT_PRE_CLIMAX_S 拍 = 30 秒) は
   // 間引きを無効化し、その区間の拍は周期のオン・オフに関係なく鳴る。
@@ -4865,9 +4891,10 @@ function makeInteractive(env) {
       var cyc = Math.floor(beatIdx / per);
       var preCx = beatIdx >= -PAT_PRE_CLIMAX_S && beatIdx < 0;
       if (!preCx && !patternCycleOn(z, seed, cyc)) continue;
-      var vol = (acc === 2 ? 0.20 : acc === 1 ? 0.08 : 0.04) * (isPanel ? 1 : 0.5);
-      var dec = acc === 2 ? 2.4 : acc === 1 ? 1.1 : 0.9;
-      musicBox(MB_FREQ[z], vol, 0, dec);
+      var vol = (acc === 2 ? 0.20 : acc === 1 ? 0.045 : 0.028) * (isPanel ? 1 : 0.5);
+      if (acc !== 2) vol *= Math.sqrt(MB_FREQ[0] / MB_FREQ[z]); // 音域補正
+      var dec = acc === 2 ? 2.4 : acc === 1 ? 0.55 : 0.7;
+      musicBox(MB_FREQ[z], vol, 0, dec, acc);
     }
   }
   function noteOwner(idx) { return ((idx % PANELS) + PANELS) % PANELS; }
