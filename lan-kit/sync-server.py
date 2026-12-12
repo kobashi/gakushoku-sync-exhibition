@@ -22,7 +22,10 @@
     (dice.on / dice.off / dice.roll / dice.faces / dice.reset /
     dice.history.clear)。出目はこの
     サーバが決めて /state で配るので全台で必ず一致する。
-    文字セットは台 (1〜5 台目) ごとに持ち、台別に設定できる。
+    文字セットは台 (1〜5 台目) ごとに持ち、台別に設定できる
+    (dice.faces の panel に "all" を指定すると同じ 6 面を 5 台
+    全てにコピーする)。各面は 1 文字で、複合絵文字 (異体字
+    セレクタ・肌色修飾・国旗・ZWJ 結合・キーキャップ) も可。
     文字セットと出目の履歴は dice.json に永続化する。
   - 周期演出シーケンサー: 台ごとのシーケンスとスケール選択
     (120 BPM、1 ステップ 0.5 秒、ループ長 2〜16) を seq.json に
@@ -174,9 +177,85 @@ def _default_panels():
     return dict((p, list(DICE_DEFAULT_FACES)) for p in DICE_PANELS)
 
 
+# ダイスの 1 面は「1 文字」。ただし絵文字は異体字セレクタ (❄️)・
+# 肌色修飾 (👍🏽)・国旗 (地域指示子ペア 🇯🇵)・ZWJ 結合 (👨‍👩‍👧)・
+# キーキャップ (1️⃣) のように複数コードポイントで 1 グリフになる。
+# 標準ライブラリに書記素クラスタ分割がないため、妥当な近似で判定
+# する: 「基底文字 + 修飾 (異体字セレクタ / 肌色修飾 / キーキャップ /
+# 結合記号 / タグ文字)」または「地域指示子ペア」を、ZWJ で連結した
+# 列だけを許可する。「ab」「あい」のような通常の複数文字は拒否する。
+# Python 2.7 の狭いビルドでは非 BMP 文字がサロゲートペアとして現れる
+# ため、まずコードポイント列へ正規化してから判定する。
+_FACE_MAX_CPS = 16
+_FACE_ZWJ = 0x200D
+
+
+def _face_code_points(s):
+    cps = []
+    i = 0
+    n = len(s)
+    while i < n:
+        o = ord(s[i])
+        if 0xD800 <= o <= 0xDBFF and i + 1 < n:
+            o2 = ord(s[i + 1])
+            if 0xDC00 <= o2 <= 0xDFFF:
+                cps.append(0x10000 + ((o - 0xD800) << 10) + (o2 - 0xDC00))
+                i += 2
+                continue
+        cps.append(o)
+        i += 1
+    return cps
+
+
+def _is_face_modifier(cp):
+    return (cp == 0x20E3 or                     # キーキャップ
+            0xFE00 <= cp <= 0xFE0F or           # 異体字セレクタ (FE0F 含む)
+            0x1F3FB <= cp <= 0x1F3FF or         # 肌色修飾
+            0x0300 <= cp <= 0x036F or           # 結合記号 (é 等)
+            0x1AB0 <= cp <= 0x1AFF or
+            0x1DC0 <= cp <= 0x1DFF or
+            0x20D0 <= cp <= 0x20FF or           # 結合記号 (20E3 含む)
+            0xFE20 <= cp <= 0xFE2F or
+            0xE0020 <= cp <= 0xE007F or         # タグ文字 (サブ国旗)
+            0xE0100 <= cp <= 0xE01EF)           # 異体字セレクタ追加面
+
+
+def _valid_face(x):
+    """ダイスの 1 面として妥当か (1 書記素クラスタ相当の近似)。"""
+    if not isinstance(x, str_types):
+        return False
+    cps = _face_code_points(x)
+    if not cps or len(cps) > _FACE_MAX_CPS:
+        return False
+    i = 0
+    n = len(cps)
+    while True:
+        # --- 1 要素: 地域指示子ペア (国旗) か、基底文字 + 修飾列 ---
+        cp = cps[i]
+        if 0x1F1E6 <= cp <= 0x1F1FF:
+            # 地域指示子はペアでのみ許可 (単独・3 個以上は拒否)
+            if i + 1 >= n or not (0x1F1E6 <= cps[i + 1] <= 0x1F1FF):
+                return False
+            i += 2
+        else:
+            # 基底文字: 制御文字・空白・孤立サロゲート・修飾・ZWJ は不可
+            if (cp < 0x21 or cp == 0x7F or 0xD800 <= cp <= 0xDFFF or
+                    cp == _FACE_ZWJ or _is_face_modifier(cp)):
+                return False
+            i += 1
+            while i < n and _is_face_modifier(cps[i]):
+                i += 1
+        if i >= n:
+            return True
+        # 要素の連結は ZWJ のみ (直後にもう 1 要素が必要)
+        if cps[i] != _FACE_ZWJ or i + 1 >= n:
+            return False
+        i += 1
+
+
 def _valid_faces(faces):
     return (isinstance(faces, list) and len(faces) == 6 and
-            all(isinstance(x, str_types) and len(x) == 1 for x in faces))
+            all(_valid_face(x) for x in faces))
 
 
 DICE = {"panels": _default_panels(), "history": []}  # history: 新しい順
@@ -465,20 +544,29 @@ def ctl_command(data):
             d = CTL["dice"]
             CTL["dice"] = {"mode": "off", "anchor": d["anchor"],
                            "result": d["result"], "seq": d["seq"] + 1}
-    elif cmd == "dice.faces":
+    elif cmd in ("dice.faces", "dice.faces.all"):
         # 台別設定: panel (1〜5) と、その台の 6 面だけを更新する。
+        # panel が "all" (または cmd が dice.faces.all) の場合は同じ
+        # 6 面を 5 台全てにコピーする。全台ぶんを 1 回の dice.json
+        # 書き込みで原子的に保存する。
         panel = data.get("panel")
-        if not isinstance(panel, int) or isinstance(panel, bool) \
-                or panel not in DICE_PANELS:
-            raise ValueError("bad panel")
+        copy_all = (cmd == "dice.faces.all" or panel == "all")
+        if not copy_all:
+            if not isinstance(panel, int_types) or isinstance(panel, bool) \
+                    or panel not in DICE_PANELS:
+                raise ValueError("bad panel")
         faces = data.get("faces")
         if not isinstance(faces, list) or len(faces) != 6:
             raise ValueError("need 6 faces")
         for x in faces:
-            if not isinstance(x, str_types) or len(x) != 1:
+            if not _valid_face(x):
                 raise ValueError("each face must be 1 character")
         with DICE_LOCK:
-            DICE["panels"][panel] = list(faces)
+            if copy_all:
+                for p in DICE_PANELS:
+                    DICE["panels"][p] = list(faces)
+            else:
+                DICE["panels"][panel] = list(faces)
             _dice_save()
     elif cmd == "dice.reset":
         # 全台の文字セットを初期値 (壱・弐・参・肆・伍・陸) に戻して

@@ -4422,6 +4422,44 @@ function makeInteractive(env) {
   }
   var PAT_BEAT_S = 1;   // 従来の 1 拍 = 1 秒 (デフォルトの音符間隔)
   var PAT_LOOP_S = 420; // デフォルト全台の一致間隔 = LCM(2,3,4,5,6,7) 秒
+  /* ---------- LED グリッドの懸垂曲線サグ (6 台連動) ----------
+   * LED マトリクス全体が、6 台パノラマを渡る 1 本のガーランドの
+   * ように懸垂曲線 (カテナリー) でゆっくり垂れ下がる。位置だけを
+   * 動かし、明滅・色・反応は従来どおり。
+   * - 形: パノラマ仮想座標 (ベゼル間隔を含む) の横位置 vx に対して
+   *   連続。中心 (3 台目と 4 台目の境目) で最大、両端 (1 台目・
+   *   6 台目の外側端) で 0。台の内部でも横位置に応じて傾くので、
+   *   3・4 台目が最も下がり、1・6 台目は外側ほど平らになる。
+   *     shape(u) = (cosh(k) - cosh(k*u)) / (cosh(k) - 1),
+   *     u = vx をパノラマ全幅で [-1, 1] に正規化したもの
+   * - 量: 420 秒の全体周期でゆっくり変化し、クライマックス
+   *   (elapsed = φ、全台強拍一致) で最大、そこから 210 秒離れた
+   *   時点で 0 (ほぼ平坦)。位相基準は低音パッド深度 (padDepthAt)
+   *   と同じ rel = elapsed - φ。
+   * - 最大サグは画面高さの 0.12H。最下行でも
+   *   LED_BOT (0.66H) + 0.12H = 0.78H で、グロー半径 (0.03H 程度)
+   *   を足しても画面内に収まる。 */
+  var LED_SAG_MAX = 0.12;  // 最大サグ (画面高に対する比)
+  var LED_SAG_K = 2;       // カテナリーの形のパラメータ
+  function ledCosh(x) { return (Math.exp(x) + Math.exp(-x)) / 2; }
+  var LED_SAG_COSH_K = ledCosh(LED_SAG_K);
+  // 横位置 vx (パノラマ仮想座標)・全幅 vw に対する形 (中心 1、両端 0)
+  function ledSagShapeAt(vx, vw) {
+    if (!(vw > 0)) return 0;
+    var u = (vx / vw) * 2 - 1;
+    if (u < -1) u = -1; else if (u > 1) u = 1;
+    return (LED_SAG_COSH_K - ledCosh(LED_SAG_K * u)) / (LED_SAG_COSH_K - 1);
+  }
+  // 時刻 (枠内 elapsed 秒) に対するサグの振幅 (画面高比)。
+  // クライマックスで LED_SAG_MAX、±210 秒で 0。
+  function ledSagAmpAt(elapsedS, plan) {
+    var rel = elapsedS - plan.phase;
+    return LED_SAG_MAX * (0.5 + 0.5 * Math.cos(2 * Math.PI * rel / PAT_LOOP_S));
+  }
+  // 横位置 vx における垂れ下がり量 (画面高比、純粋関数)
+  function ledSagAt(vx, vw, elapsedS, plan) {
+    return ledSagAmpAt(elapsedS, plan) * ledSagShapeAt(vx, vw);
+  }
   // 従来の台別拍子とアクセント列 (2=強, 1=中, 0=弱, 3=裏)。
   // シーケンサーのデフォルト生成に使う: 従来パターンの表拍を奇数
   // ステップ (1,3,5... 番目) に置き、従来の裏拍 (3) は「弱 + 裏音色」
@@ -5857,6 +5895,9 @@ function makeInteractive(env) {
              patPos: pa.pos, patBeat: pa.beat, zone: z, act: E[z], bustle: bustle,
              led: core.led, row: core.row, col: core.col, rem: core.rem,
              isWhite: core.isWhite, isOdd: core.isOdd,
+             sag: ledSagAt(bvx, viewWidth(), elapsedS, plan),
+             sagAmp: ledSagAmpAt(elapsedS, plan),
+             sagShape: ledSagShapeAt(bvx, viewWidth()),
              whiteCount: plan.whiteCount, whiteFrac: plan.whiteFrac };
   }
 
@@ -5882,11 +5923,21 @@ function makeInteractive(env) {
       rc.zm = clamp(zs.motion * 1.6, 0, 1);
       rc.cvx = z * zoneStep() + zs.cx * zoneSpan();
 
+      // 懸垂曲線サグ: 列ごとに事前計算する (行方向には一様に下がる)。
+      // 仮想座標で評価するのでベゼルを跨いで連続し、全台で 1 本の
+      // ガーランドになる。
+      var sagY = new Array(LED_COLS);
+      for (var sj = 0; sj < LED_COLS; sj++) {
+        var svx = z * zoneStep() + span * (sj + 0.5) / LED_COLS;
+        sagY[sj] = H * ledSagAt(svx, vw, elapsedS, plan);
+      }
+
       for (var r = 0; r < LED_ROWS; r++) {
-        var by = H * (LED_TOP + (LED_BOT - LED_TOP) * (r / (LED_ROWS - 1)));
+        var rowY = H * (LED_TOP + (LED_BOT - LED_TOP) * (r / (LED_ROWS - 1)));
         for (var j = 0; j < LED_COLS; j++) {
           var idx = r * LED_COLS + j;
           var bx = x0 + span * (j + 0.5) / LED_COLS;
+          var by = rowY + sagY[j];
           var core = bulbCore(idx, bx + off, z, { twTs: twTs, ph: ph, plan: plan,
             inClimax: inClimax, cStart: cStart, elapsedS: elapsedS, slowX: slowX,
             act: act, bright: bright, rc: rc });
@@ -6153,6 +6204,15 @@ function makeInteractive(env) {
       patLoop: PAT_LOOP_S,
       mbFreq: MB_FREQ,
       ledBaseGate: LED_BASE_GATE,
+      ledSagAt: ledSagAt,
+      ledSagAmpAt: ledSagAmpAt,
+      ledSagShapeAt: ledSagShapeAt,
+      ledSagMax: LED_SAG_MAX,
+      ledTop: LED_TOP,
+      ledBot: LED_BOT,
+      viewWidth: viewWidth,
+      zoneStep: zoneStep,
+      zoneSpan: zoneSpan,
       auroraBandAt: auroraBandAt,
       auroraGlowAt: auroraGlowAt,
       steamBeatAt: steamBeatAt,
@@ -6478,6 +6538,26 @@ function makeInteractive(env) {
     return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
   }
 
+  // 履歴文字列を 1 面ずつ空白で区切るための書記素クラスタ分割。
+  // 複合絵文字 (❄️・👍🏽・🇯🇵・👨‍👩‍👧・1️⃣ 等) を壊さない。
+  // Intl.Segmenter が使えない環境ではコードポイント単位に落とす。
+  var diceGraphemeSeg = null;
+  try {
+    if (window.Intl && Intl.Segmenter) {
+      diceGraphemeSeg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    }
+  } catch (err) { diceGraphemeSeg = null; }
+  function diceHistoryText(text) {
+    var parts;
+    if (diceGraphemeSeg) {
+      parts = Array.from(diceGraphemeSeg.segment(text),
+                         function (s) { return s.segment; });
+    } else {
+      parts = Array.from(text);
+    }
+    return parts.join(' ');
+  }
+
   function drawDice(t, dc) {
     var W = window.innerWidth, H = window.innerHeight;
     if (cD.width !== W || cD.height !== H) { cD.width = W; cD.height = H; }
@@ -6561,7 +6641,7 @@ function makeInteractive(env) {
       ctxD.fillText(fmtClock(shown[i].at), padX, y);
       ctxD.fillStyle = i === 0 && !rolling ? '#f7efdb' : 'rgba(240, 244, 250, 0.92)';
       ctxD.font = Math.round(H * 0.058) + 'px "Hiragino Mincho ProN", "YuMincho", serif';
-      ctxD.fillText(shown[i].text.split('').join(' '), padX + W * 0.185, y);
+      ctxD.fillText(diceHistoryText(shown[i].text), padX + W * 0.185, y);
       y += rowH;
     }
     if (!rolling && !shown.length) {

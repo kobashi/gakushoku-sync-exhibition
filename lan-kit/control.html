@@ -158,7 +158,7 @@
       <button id="diceRollBtn">ダイスを振る<small>回転演出のあと全台一斉に確定</small></button>
       <button class="off" id="diceOffBtn">無効にする<small>通常表示に戻る</small></button>
     </div>
-    <div class="rowlabel">文字セット（台 1〜5 ごとに 6 面・各 1 文字、台別に設定できます）</div>
+    <div class="rowlabel">文字セット（台 1〜5 ごとに 6 面・各 1 文字、台別に設定できます。絵文字も可）</div>
     <div id="diceFacesByPanel"></div>
     <div class="grid2" style="grid-template-columns: 1fr 1fr; margin-top:8px">
       <button class="off" id="diceResetBtn">全台の文字セットを初期値に戻す<small>壱・弐・参・肆・伍・陸</small></button>
@@ -167,7 +167,7 @@
     <div class="rowlabel">履歴（新しい順）</div>
     <ul class="hist" id="diceHist"></ul>
     <div class="empty" id="diceHistEmpty">まだ出目がありません。</div>
-    <div class="note" style="margin-top:8px">出目（どの面が出るか）はサーバが決めるので全台で必ず一致しますが、表示する文字は台ごとに別のセットを設定できます。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。「全台の文字セットを初期値に戻す」で全台の面を初期値（壱・弐・参・肆・伍・陸）に戻せます。「履歴をクリア」は履歴だけを消し、文字セットは変わりません。</div>
+    <div class="note" style="margin-top:8px">出目（どの面が出るか）はサーバが決めるので全台で必ず一致しますが、表示する文字は台ごとに別のセットを設定できます。各台の「全台にコピー」で、その台の 6 面を 5 台全てに同じセットとして保存できます。複合絵文字（❄️・👍🏽・🇯🇵・👨‍👩‍👧・1️⃣ など）も 1 文字として設定できます。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。「全台の文字セットを初期値に戻す」で全台の面を初期値（壱・弐・参・肆・伍・陸）に戻せます。「履歴をクリア」は履歴だけを消し、文字セットは変わりません。</div>
     <div class="err" id="diceErr"></div>
   </section>
 </div>
@@ -342,21 +342,58 @@ function applyDiceVisibility() {
 }
 applyDiceVisibility();
 
+/* 書記素クラスタ分割: ❄️ (異体字セレクタ)・👍🏽 (肌色修飾)・
+ * 🇯🇵 (国旗)・👨‍👩‍👧 (ZWJ 結合)・1️⃣ (キーキャップ) のような複合絵文字も
+ * 「1 文字」として扱う。Intl.Segmenter が使えない環境では従来どおり
+ * コードポイント単位にフォールバックする。 */
+var graphemeSeg = null;
+try {
+  if (window.Intl && Intl.Segmenter) {
+    graphemeSeg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  }
+} catch (e) { graphemeSeg = null; }
+function graphemeList(v) {
+  if (graphemeSeg) {
+    return Array.from(graphemeSeg.segment(v), function (s) { return s.segment; });
+  }
+  return Array.from(v);
+}
+
 /* 台別 (1〜5 台目) の文字セット入力欄を組み立てる。
- * 各台: 見出し + 6 面の入力欄 (#diceFaces1 〜 #diceFaces5) + 保存ボタン。 */
-function onFacesSave(ev) {
-  var panel = parseInt(ev.currentTarget.getAttribute('data-panel'), 10);
+ * 各台: 見出し + 6 面の入力欄 (#diceFaces1 〜 #diceFaces5) + 保存ボタン
+ * + 全台にコピーボタン。 */
+// その台の入力中の 6 面を読む。全マスが 1 書記素クラスタなら配列、
+// そうでなければ null (エラー表示つき)。
+function readFaces(panel) {
   var err = document.getElementById('diceErr');
   var inputs = document.querySelectorAll('#diceFaces' + panel + ' input');
   var faces = [];
   var ok = true;
   inputs.forEach(function (inp) {
     var v = inp.value.replace(/^\s+|\s+$/g, '');
-    if (Array.from(v).length !== 1) ok = false;
+    if (graphemeList(v).length !== 1) ok = false;
     faces.push(v);
   });
-  if (!ok) { err.textContent = '文字セットは各マスに 1 文字ずつ入れてください'; return; }
+  if (!ok) {
+    err.textContent = '文字セットは各マスに 1 文字ずつ入れてください（絵文字も可）';
+    return null;
+  }
+  err.textContent = '';
+  return faces;
+}
+function onFacesSave(ev) {
+  var panel = parseInt(ev.currentTarget.getAttribute('data-panel'), 10);
+  var faces = readFaces(panel);
+  if (!faces) return;
   send({ cmd: 'dice.faces', panel: panel, faces: faces }, 'diceErr');
+}
+// その台の入力中の 6 面を 5 台全てにコピーして保存する (サーバ側で
+// 1 回の dice.json 書き込みとして原子的に保存される)。
+function onFacesCopyAll(ev) {
+  var panel = parseInt(ev.currentTarget.getAttribute('data-panel'), 10);
+  var faces = readFaces(panel);
+  if (!faces) return;
+  send({ cmd: 'dice.faces', panel: 'all', faces: faces }, 'diceErr');
 }
 (function buildDiceFaces() {
   var wrap = document.getElementById('diceFacesByPanel');
@@ -375,7 +412,9 @@ function onFacesSave(ev) {
       l.appendChild(document.createTextNode((fi + 1) + 'の面'));
       var inp = document.createElement('input');
       inp.type = 'text';
-      inp.maxLength = 4;
+      // 複合絵文字 (ZWJ 結合等) は UTF-16 で長くなるため上限を広げる。
+      // 「1 文字」かどうかの判定は書記素クラスタ単位で行う。
+      inp.maxLength = 64;
       inp.autocomplete = 'off';
       l.appendChild(inp);
       grid.appendChild(l);
@@ -388,6 +427,13 @@ function onFacesSave(ev) {
     btn.setAttribute('data-panel', String(p));
     btn.addEventListener('click', onFacesSave);
     box.appendChild(btn);
+    var copyBtn = document.createElement('button');
+    copyBtn.className = 'auto';
+    copyBtn.style.width = '100%';
+    copyBtn.textContent = p + '台目の文字セットを全台にコピー';
+    copyBtn.setAttribute('data-panel', String(p));
+    copyBtn.addEventListener('click', onFacesCopyAll);
+    box.appendChild(copyBtn);
     wrap.appendChild(box);
   }
 })();
@@ -421,7 +467,7 @@ function renderDice() {
     var span = document.createElement('span');
     span.textContent = fmtTime(h.at);
     li.appendChild(span);
-    li.appendChild(document.createTextNode(h.text.split('').join(' ')));
+    li.appendChild(document.createTextNode(graphemeList(h.text).join(' ')));
     hist.appendChild(li);
   });
   document.getElementById('diceHistEmpty').style.display =
