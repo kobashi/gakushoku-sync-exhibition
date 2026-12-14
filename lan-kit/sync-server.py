@@ -32,6 +32,12 @@
     永続化し、/state で配る。音程はスケールの度数で保持する。
     保存・リセット・強制再読み込みでは再読み込みカウンタを進め、
     各クライアントにページの再読み込みを促す。
+  - /clientlog で各台のページからエラー・ウォッチドッグ発動・
+    起動の記録とハートビートを受け付ける (白画面フリーズ対策)。
+    記録は client.log にサーバ時刻付き JSON Lines で追記し
+    (2MB で client.log.1 へローテーション)、ハートビートは
+    メモリ上の最終受信だけを保持して /state で配る (リモコンの
+    台別生存表示用)。client.log はキット zip に含めない。
     LAN 内利用前提で認証は付けていない (README 参照)。
 
 使い方 (左端の iMac で):
@@ -448,6 +454,107 @@ def _seq_load():
     SEQ = {"panels": panels, "reload": reload_n}
 
 
+# ---------- クライアントログ / 生存確認 (/clientlog) ----------
+# 白画面フリーズ (2026-12-09 / 12-14、全台同時・サーバ正常・
+# リロードで復旧、原因不明) の再発に備え、各台のページが未捕捉
+# エラー・ウォッチドッグ発動・起動をここへ送る。記録は client.log
+# にサーバ時刻付き JSON Lines で追記する。ハートビート (約10秒
+# ごと) はファイルには書かず、メモリ上の最終受信時刻・モード・
+# バージョンだけを保持して /state で配り、リモコンで台ごとの
+# 生存状態を表示する。client.log は messages.json 等と同じく
+# サーバ機側で生成されるファイルで、キット zip には含めない。
+CLIENT_LOG_FILE = os.path.join(HERE, "client.log")
+CLIENT_LOG_MAX_BYTES = 2 * 1024 * 1024   # 超えたら client.log.1 へ回す
+CLIENT_LOG_TYPES = ("boot", "error", "watchdog", "watchdog-suppressed")
+CLIENT_BODY_MAX = 16384                  # POST 本文の上限 (バイト)
+CLIENT_LOCK = threading.Lock()
+CLIENTS = {}        # panel (int) -> {"at", "mode", "version", "errors"}
+CLIENT_LOGS = []    # 直近の記録 (新しい順、メモリ上のみ)
+CLIENT_LOGS_KEEP = 30
+CLIENT_LOGS_SEND = 8    # /state で配る件数
+
+
+def _clean_text(v, max_len):
+    """文字列を検証し、制御文字 (改行含む) を空白に置換して切り詰める。
+    文字列でなければ None。1 レコード 1 行を守るためのサニタイズ。"""
+    if not isinstance(v, str_types):
+        return None
+    out = []
+    for ch in v[:max_len * 2]:
+        o = ord(ch)
+        if o < 0x20 or o == 0x7F:
+            out.append(u" ")
+        else:
+            out.append(ch)
+    return u"".join(out)[:max_len]
+
+
+def _client_log_append(rec):
+    """client.log へ 1 行追記する (CLIENT_LOCK 取得済み前提)。
+    上限を超えていたら先に client.log.1 へローテーションする。
+    記録の失敗でクライアントを止めないよう、例外は握りつぶす。"""
+    try:
+        try:
+            if os.path.getsize(CLIENT_LOG_FILE) > CLIENT_LOG_MAX_BYTES:
+                os.rename(CLIENT_LOG_FILE, CLIENT_LOG_FILE + ".1")
+        except Exception:
+            pass
+        line = json.dumps(rec, ensure_ascii=False).encode("utf-8") + b"\n"
+        with open(CLIENT_LOG_FILE, "ab") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def client_log_store(data):
+    """POST /clientlog を適用する。不正な内容は ValueError (→ 400)。
+    ハートビートは最終受信の更新のみで、ファイルには書かない。"""
+    typ = data.get("type")
+    if typ != "heartbeat" and typ not in CLIENT_LOG_TYPES:
+        raise ValueError("bad type")
+    panel = data.get("panel")
+    if not isinstance(panel, int_types) or isinstance(panel, bool) \
+            or panel < 0 or panel > 6:
+        raise ValueError("bad panel")
+    now = int(time.time() * 1000)
+    mode = _clean_text(data.get("mode"), 64)
+    version = _clean_text(data.get("version"), 32)
+    errors = data.get("errors")
+    errors = int(errors) if _is_number(errors) and errors >= 0 else None
+    with CLIENT_LOCK:
+        # どの種別の受信でも、その台の最終受信として数える
+        info = CLIENTS.get(panel, {})
+        info["at"] = now
+        if mode:
+            info["mode"] = mode
+        if version:
+            info["version"] = version
+        if errors is not None:
+            info["errors"] = errors
+        CLIENTS[panel] = info
+        if typ == "heartbeat":
+            return
+        rec = {"at": now, "panel": panel, "type": typ}
+        if mode:
+            rec["mode"] = mode
+        if version:
+            rec["version"] = version
+        for key, max_len in (("message", 500), ("source", 300),
+                             ("stack", 2000), ("reason", 200)):
+            v = _clean_text(data.get(key), max_len)
+            if v:
+                rec[key] = v
+        for key in ("line", "col", "repeat", "uptime", "clientAt"):
+            v = data.get(key)
+            if _is_number(v):
+                rec[key] = int(v)
+        if errors is not None:
+            rec["errors"] = errors
+        CLIENT_LOGS.insert(0, rec)
+        del CLIENT_LOGS[CLIENT_LOGS_KEEP:]
+        _client_log_append(rec)
+
+
 def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
@@ -465,8 +572,12 @@ def ctl_snapshot():
         sequencer = {"panels": dict(
             (str(p), _seq_copy_panel(SEQ["panels"][p])) for p in SEQ_PANELS),
             "reload": SEQ["reload"]}
+    with CLIENT_LOCK:
+        clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
+        client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
     return {"now": now, "exhibit": exhibit, "inter": inter,
-            "messages": msgs, "dice": dice, "sequencer": sequencer}
+            "messages": msgs, "dice": dice, "sequencer": sequencer,
+            "clients": clients, "clientLogs": client_logs}
 
 
 def ctl_command(data):
@@ -649,6 +760,30 @@ def _send_json(handler, code, obj):
 
 
 def handle_post(handler):
+    if handler.path.startswith("/clientlog"):
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+        except Exception:
+            length = 0
+        if length > CLIENT_BODY_MAX:
+            _send_json(handler, 413, {"error": "too large"})
+            return
+        raw = handler.rfile.read(length) if length > 0 else b""
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            _send_json(handler, 400, {"error": "bad json"})
+            return
+        if not isinstance(data, dict):
+            _send_json(handler, 400, {"error": "bad body"})
+            return
+        try:
+            client_log_store(data)
+        except ValueError as e:
+            _send_json(handler, 400, {"error": str(e)})
+            return
+        _send_json(handler, 200, {"ok": True})
+        return
     if handler.path.startswith("/control"):
         try:
             length = int(handler.headers.get("Content-Length") or 0)
@@ -781,7 +916,8 @@ def log_filtered(handler, fmt, args):
         msg = fmt % args
     except Exception:
         msg = str(fmt)
-    if "/time" not in msg and "/sense" not in msg and "/state" not in msg:
+    if "/time" not in msg and "/sense" not in msg and "/state" not in msg \
+            and "/clientlog" not in msg:
         _log("%s %s" % (handler.client_address[0], msg))
 
 

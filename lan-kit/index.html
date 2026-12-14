@@ -36,6 +36,53 @@
 <div class="layer" id="layerD" style="display:none"><canvas class="main" id="cD"></canvas></div>
 <div id="debug"></div>
 <script>
+/* ================================================================
+ * 白画面フリーズ対策 (早期収集部)
+ * 2026-12-09 と 12-14、全6台が同時に白画面 (薄青一色) で止まり、
+ * サーバは生きていてブラウザリロードで復旧した (原因不明)。
+ * デベロッパーモードが使えないため、次回発生時に証拠が残るよう、
+ * ページの最初で未捕捉エラーを受け止めて溜める。送信・
+ * ウォッチドッグ・ハートビートは統合マスタ側の監視モジュールが
+ * 行う。tick は各描画ループのフレーム刻印 (カウンタ) で、監視
+ * モジュールが「表示中のはずのレイヤーの刻印が進んでいるか」を
+ * 見て描画ループ停止を検知する。
+ * ================================================================ */
+window.__wd = {
+  tick: { A: 0, B: 0, I: 0, M: 0 },
+  queue: [],        // 未送信のエラー詳細 (上限 50)
+  errCount: 0,      // 未捕捉エラーの累計
+  errTimes: [],     // 直近のエラー発生時刻 (上限 30、頻度判定用)
+  dropped: 0        // キュー溢れで詳細を捨てた件数
+};
+(function () {
+  function note(kind, message, source, line, col, stack) {
+    var wd = window.__wd, now = Date.now();
+    wd.errCount++;
+    wd.errTimes.push(now);
+    if (wd.errTimes.length > 30) wd.errTimes.shift();
+    if (wd.queue.length >= 50) { wd.dropped++; return; }
+    wd.queue.push({
+      kind: kind,
+      message: String(message == null ? '' : message).slice(0, 500),
+      source: String(source || '').slice(0, 300),
+      line: line | 0, col: col | 0,
+      stack: String(stack || '').slice(0, 2000),
+      at: now
+    });
+  }
+  window.addEventListener('error', function (e) {
+    // 画像等のリソース読み込みエラー (target が要素) は対象外
+    if (!e.message && e.target && e.target !== window) return;
+    note('error', e.message, e.filename, e.lineno, e.colno,
+         e.error && e.error.stack);
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e.reason;
+    note('rejection', r && r.message ? r.message : r, '', 0, 0,
+         r && r.stack);
+  });
+})();
+
 
 /*
  * 同期の考え方:
@@ -2210,6 +2257,7 @@ function makeEditionA(env) {
 
   function draw() {
     if (!env.isVisible()) { requestAnimationFrame(draw); return; }
+    window.__wd.tick.A++;
     var t = nowMs();
     var ts = t / 1000;
     var msgs = (env.messages ? env.messages() : null) || MESSAGES;
@@ -4074,6 +4122,7 @@ function makeEditionB(env) {
 
   function draw() {
     if (!env.isVisible()) { requestAnimationFrame(draw); return; }
+    window.__wd.tick.B++;
     var t = nowMs();
     var ts = t / 1000;
     var msgs = (env.messages ? env.messages() : null) || MESSAGES;
@@ -5385,6 +5434,7 @@ function makeInteractive(env) {
       }
       return;
     }
+    window.__wd.tick.I++;
     if (!wasActive) {
       wasActive = true;
       sensorStart(); senseStart(); audioStart();
@@ -6385,6 +6435,198 @@ function makeInteractive(env) {
   var panelParamM = parseInt(params.get('panel') || '0', 10);
   var isPanelM = panelParamM >= 1 && panelParamM <= 6;
   var panelM = isPanelM ? panelParamM - 1 : -1;   // 内部は 0 始まり
+
+  /* WD-MODULE-START */
+  /* ---------- 白画面フリーズ対策 (監視モジュール) ----------
+   * 早期収集部 (ページ冒頭) が溜めた未捕捉エラーをサーバの
+   * /clientlog へ送り (client.log に記録される)、描画ループの
+   * 停止やエラーの頻発を検知したら理由を記録して自動で
+   * リロードする。あわせて約10秒ごとにハートビートを送り、
+   * リモコンで台ごとの生存状態が見えるようにする。
+   * リロードは台番号 × 2 秒ずらす (全台が同じ絶対時刻の悪条件に
+   * 同時に戻るのを避ける)。10分に3回を超えたら自動リロードは
+   * 止める (記録は続ける) ので、リロードループにはならない。
+   * レンダラプロセス自体が固まる場合はページ内の監視も止まる
+   * ため検知できないが、その場合もハートビート途絶として
+   * リモコンに現れる。 */
+  var PAGE_VERSION = '3.3.0';
+  var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
+  var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
+  var WD_ERR_WINDOW_MS = 60000;
+  var WD_RELOAD_MAX = 3;          // 10分にこの回数を超えたら自動復旧を止める
+  var WD_RELOAD_WINDOW_MS = 10 * 60 * 1000;
+  var WD_HEARTBEAT_MS = 10000;
+  var wdBootAt = Date.now();
+  var wdSentAt = [];              // 直近のエラー送信時刻 (分あたり上限用)
+  var wdDedupe = {};              // key -> {at, repeat}
+  var wdReloading = false;
+  var wdSuppressNotedAt = 0;
+  var wdExpect = {};              // 描画ループ名 -> {since, tick, tickAt}
+
+  // 現在の表示モード (記録用)。判定できない間は 'unknown'。
+  function wdMode() {
+    try {
+      var t = serverNow();
+      if (diceActive(diceCtl())) return 'dice';
+      if (slotInfoEff(t).active) return 'interactive';
+      var info = dispInfo(t);
+      var loc = localTimeCtl(info.cur, t);
+      return 'exhibit-' + info.cur + '-scene' + (sceneOf(info.cur, loc) + 1);
+    } catch (e) { return 'unknown'; }
+  }
+
+  // /clientlog へ送る。sendBeacon 優先 (リロード直前でも届く)、
+  // 無ければ fetch keepalive。失敗しても展示は止めない。
+  function wdSend(payload) {
+    try {
+      payload.panel = isPanelM ? panelM + 1 : 0;
+      payload.version = PAGE_VERSION;
+      if (!payload.mode) payload.mode = wdMode();
+      payload.errors = window.__wd ? window.__wd.errCount : 0;
+      payload.uptime = Math.round((Date.now() - wdBootAt) / 1000);
+      var body = JSON.stringify(payload);
+      if (navigator.sendBeacon) {
+        // text/plain にして CORS プリフライトを避ける (サーバは
+        // Content-Type によらず JSON として読む)
+        var blob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
+        if (navigator.sendBeacon('/clientlog', blob)) return;
+      }
+      fetch('/clientlog', { method: 'POST', keepalive: true,
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: body }).catch(function () {});
+    } catch (e) { /* 記録の失敗で展示を止めない */ }
+  }
+
+  // 溜まったエラーを送る。同一エラーの連投は 60 秒に 1 件へ抑え
+  // (抑えた件数は repeat に付ける)、全体でも分あたり 10 件まで。
+  function wdDrainErrors() {
+    var wd = window.__wd;
+    if (!wd || !wd.queue.length) return;
+    var now = Date.now();
+    while (wd.queue.length) {
+      var q = wd.queue[0];
+      var key = q.kind + '|' + q.message + '|' + q.source + '|' + q.line;
+      var seen = wdDedupe[key];
+      if (seen && now - seen.at < 60000) {
+        seen.repeat++;
+        wd.queue.shift();
+        continue;
+      }
+      wdSentAt = wdSentAt.filter(function (t) { return now - t < 60000; });
+      if (wdSentAt.length >= 10) return;   // 上限到達。次周期に回す
+      wd.queue.shift();
+      wdSentAt.push(now);
+      var repeat = seen ? seen.repeat : 0;
+      wdDedupe[key] = { at: now, repeat: 0 };
+      wdSend({ type: 'error',
+               message: (q.kind === 'rejection' ? '[rejection] ' : '') + q.message,
+               source: q.source, line: q.line, col: q.col, stack: q.stack,
+               repeat: repeat, clientAt: q.at });
+    }
+  }
+
+  function wdReloadHistory() {
+    try {
+      var raw = sessionStorage.getItem('wdReloads');
+      var arr = raw ? JSON.parse(raw) : [];
+      var now = Date.now();
+      return arr.filter(function (t) { return now - t < WD_RELOAD_WINDOW_MS; });
+    } catch (e) { return []; }
+  }
+
+  // 理由を記録して自動リロードする (台番号でずらす)。
+  // 10分に3回を超えていたらリロードせず、抑制した事実だけ記録する。
+  function wdTrigger(reason) {
+    if (wdReloading) return;
+    var now = Date.now();
+    var hist = wdReloadHistory();
+    if (hist.length >= WD_RELOAD_MAX) {
+      if (now - wdSuppressNotedAt > 60000) {
+        wdSuppressNotedAt = now;
+        wdSend({ type: 'watchdog-suppressed', reason: reason });
+      }
+      return;
+    }
+    wdReloading = true;
+    hist.push(now);
+    try { sessionStorage.setItem('wdReloads', JSON.stringify(hist)); } catch (e) {}
+    wdSend({ type: 'watchdog', reason: reason });
+    var delay = isPanelM ? panelM * 2000 : 0;
+    setTimeout(function () { location.reload(); }, delay);
+  }
+
+  // いま描画しているはずのループ一覧。判定できない間はマスターのみ。
+  function wdExpectedRenderers() {
+    try {
+      var t = serverNow();
+      if (diceActive(diceCtl())) return ['M'];
+      var si = slotInfoEff(t);
+      if (si.active) {
+        var iK = Math.min(si.elapsed / IFADE_MS, (si.end - t) / IFADE_MS, 1);
+        if (iK >= 1) return ['M', 'I'];
+        return ['M', dispInfo(t).cur, 'I'];
+      }
+      var info = dispInfo(t);
+      var out = ['M', info.cur];
+      if (info.inc && info.inc !== info.cur) out.push(info.inc);
+      return out;
+    } catch (e) { return ['M']; }
+  }
+
+  // 1秒ごとの監視: エラー送信、エラー頻発と描画停止の検知。
+  // rAF とは独立した setInterval なので、描画ループが死んでも動く。
+  function wdCheck() {
+    try {
+      wdDrainErrors();
+      var now = Date.now();
+      var wd = window.__wd;
+      if (wd) {
+        var recent = wd.errTimes.filter(function (t) {
+          return now - t < WD_ERR_WINDOW_MS;
+        });
+        if (recent.length >= WD_ERR_BURST && now - wdBootAt > 5000) {
+          wdTrigger('error-burst x' + recent.length);
+          return;
+        }
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
+        wdExpect = {};   // 非表示中は rAF が止まるのが正常。猶予をリセット
+        return;
+      }
+      if (now - wdBootAt < 20000) return;   // 起動直後の猶予
+      var keys = wdExpectedRenderers();
+      var next = {};
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var prev = wdExpect[k];
+        var tick = wd && wd.tick ? wd.tick[k] : 0;
+        if (!prev) {
+          next[k] = { since: now, tick: tick, tickAt: now };
+        } else if (tick !== prev.tick) {
+          next[k] = { since: prev.since, tick: tick, tickAt: now };
+        } else {
+          next[k] = prev;
+          var base = Math.max(prev.since, prev.tickAt);
+          if (now - base > WD_STALL_MS) {
+            wdTrigger('frame-stall ' + k + ' ' +
+                      Math.round((now - base) / 1000) + 's');
+            return;
+          }
+        }
+      }
+      wdExpect = next;
+    } catch (e) { /* 監視自体の失敗で展示を止めない */ }
+  }
+  setInterval(wdCheck, 1000);
+
+  // 起動イベント (リロード時刻をサーバログから追えるように) と
+  // ハートビート (台指定がある場合のみ。プレビューは送らない)。
+  wdSend({ type: 'boot' });
+  if (isPanelM) {
+    setInterval(function () { wdSend({ type: 'heartbeat' }); },
+                WD_HEARTBEAT_MS);
+  }
+  /* WD-MODULE-END */
   // 確定演出: スロットマシン式に 1 台目から順に止まる。
   // 台 p (0 始まり) の停止は anchor + STOP_FIRST_MS + p * STOP_STEP_MS、
   // 全台確定は anchor + ALL_SETTLE_MS。すべて anchor からの決定的な
@@ -6925,6 +7167,7 @@ function makeInteractive(env) {
   if (debug) dbgMaster.style.display = 'block';
 
   function masterLoop() {
+    window.__wd.tick.M++;
     var t = serverNow();
     var info = dispInfo(t);
     visA = info.cur === 'A' || info.inc === 'A';
@@ -7026,7 +7269,12 @@ function makeInteractive(env) {
       diceStopAt: diceStopAt,
       STOP_FIRST_MS: STOP_FIRST_MS,
       STOP_STEP_MS: STOP_STEP_MS,
-      ALL_SETTLE_MS: ALL_SETTLE_MS
+      ALL_SETTLE_MS: ALL_SETTLE_MS,
+      PAGE_VERSION: PAGE_VERSION,
+      wdMode: wdMode,
+      wdCheck: wdCheck,
+      wdTrigger: wdTrigger,
+      wdExpectedRenderers: wdExpectedRenderers
     };
   }
 

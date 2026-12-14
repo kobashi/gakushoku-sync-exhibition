@@ -65,16 +65,39 @@
   .seqEdit button { padding: 9px 4px; font-size: 13.5px; }
   select.seqLen { border: 1px solid #33507c; border-radius: 10px; background: #0b1626;
     color: #fff; padding: 10px; font-size: 15px; }
+  .clients { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .client { background: #0b1626; border: 1px solid #33507c; border-radius: 10px;
+    padding: 9px 10px; font-size: 14px; line-height: 1.5; }
+  .client b { color: #ffd94d; font-weight: 600; }
+  .client .dim { color: #9db4cc; font-size: 12px; display: block; }
+  .client.stale { background: #5f2424; border-color: #c05050; }
+  .client.stale b { color: #ffb3b3; }
+  .client.never { opacity: .55; }
+  ul.clogs { list-style: none; margin: 10px 0 0; padding: 0; }
+  ul.clogs li { padding: 7px 10px; background: #0b1626; border: 1px solid #22385a;
+    border-radius: 8px; margin-bottom: 6px; font-size: 13px; line-height: 1.55;
+    overflow-wrap: anywhere; }
+  ul.clogs li span { color: #9db4cc; font-size: 12.5px; margin-right: 8px; }
+  ul.clogs li.warn { border-color: #a97c2f; }
+  ul.clogs li.bad { border-color: #c05050; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v1.2.0</span></div>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.3.0</span></div>
 
   <section>
     <h2>現在の状態</h2>
     <div class="status" id="status">読み込み中…</div>
+  </section>
+
+  <section>
+    <h2>台の生存状態</h2>
+    <div class="clients" id="clients">読み込み中…</div>
+    <div class="rowlabel" style="margin-top:12px">直近のクライアントログ（エラー・自動復旧・起動）</div>
+    <ul class="clogs" id="clientLogs"></ul>
+    <div class="empty" id="clientLogsEmpty">まだ記録がありません。</div>
   </section>
 
   <section>
@@ -216,6 +239,71 @@ function diceResultText(dc) {
   }).join('');
 }
 
+// 台ごとの生存状態と直近のクライアントログ。
+// 各台は約10秒ごとにハートビートを送る。60秒を超えて途絶えた台は
+// 停止疑いとして目立たせる (白画面フリーズの検知用)。
+var CLIENT_STALE_MS = 60000;
+var CLIENT_LOG_LABEL = {
+  'boot': '起動', 'error': 'エラー',
+  'watchdog': '自動復旧', 'watchdog-suppressed': '自動復旧を抑制'
+};
+function renderClients() {
+  var wrap = document.getElementById('clients');
+  var list = document.getElementById('clientLogs');
+  var empty = document.getElementById('clientLogsEmpty');
+  if (!state.clients) {
+    wrap.textContent = '未対応のサーバです（sync-server.py の差し替えと再起動が必要）';
+    list.innerHTML = '';
+    empty.style.display = 'none';
+    return;
+  }
+  wrap.innerHTML = '';
+  for (var p = 1; p <= 6; p++) {
+    var info = state.clients[String(p)];
+    var div = document.createElement('div');
+    div.className = 'client';
+    var head = document.createElement('b');
+    head.textContent = '台' + p;
+    div.appendChild(head);
+    var dim = document.createElement('span');
+    dim.className = 'dim';
+    if (!info || !info.at) {
+      div.className += ' never';
+      div.appendChild(document.createTextNode(' 未受信'));
+      dim.textContent = 'ハートビート未着';
+    } else {
+      var age = state.now - info.at;
+      if (age > CLIENT_STALE_MS) div.className += ' stale';
+      div.appendChild(document.createTextNode(
+        age < 5000 ? ' 今' : ' ' + fmtDur(age) + '前' +
+        (age > CLIENT_STALE_MS ? '・停止疑い' : '')));
+      dim.textContent = (info.mode || '-') +
+        (info.version ? ' ／ v' + info.version : '') +
+        (info.errors ? ' ／ エラー累計 ' + info.errors : '');
+    }
+    div.appendChild(dim);
+    wrap.appendChild(div);
+  }
+  var logs = state.clientLogs || [];
+  list.innerHTML = '';
+  logs.forEach(function (r) {
+    var li = document.createElement('li');
+    if (r.type === 'error') li.className = 'bad';
+    else if (r.type !== 'boot') li.className = 'warn';
+    var span = document.createElement('span');
+    span.textContent = fmtTime(r.at) + ' 台' + r.panel;
+    li.appendChild(span);
+    var text = (CLIENT_LOG_LABEL[r.type] || r.type);
+    if (r.reason) text += '：' + r.reason;
+    if (r.message) text += '：' + r.message;
+    if (r.repeat) text += '（他 ' + r.repeat + ' 件を抑制）';
+    if (r.mode) text += ' [' + r.mode + ']';
+    li.appendChild(document.createTextNode(text));
+    list.appendChild(li);
+  });
+  empty.style.display = logs.length ? 'none' : 'block';
+}
+
 function render() {
   var el = document.getElementById('status');
   if (!state) { el.textContent = 'サーバに接続できません'; return; }
@@ -246,6 +334,7 @@ function render() {
   lines.push('<span class="dim">サーバ時刻 ' + fmtTime(state.now) +
     ' ／ 登録メッセージ ' + state.messages.length + ' 件</span>');
   el.innerHTML = lines.join('<br>');
+  renderClients();
   renderDice();
   renderSequencer();
 
