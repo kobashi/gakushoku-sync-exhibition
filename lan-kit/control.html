@@ -85,7 +85,7 @@
 <body>
 <div class="wrap">
   <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.5.0</span></div>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.5.1</span></div>
 
   <section>
     <h2>現在の状態</h2>
@@ -306,7 +306,8 @@ function renderClients() {
     if (info && info.at &&
         (typeof info.micHp === 'number' ||
          typeof info.micLevel === 'number' ||
-         typeof info.clapCount === 'number' || info.micStatus)) {
+         typeof info.clapCount === 'number' ||
+         typeof info.clapOnlyCount === 'number' || info.micStatus)) {
       var diag = document.createElement('span');
       diag.className = 'dim';
       var diagParts = [];
@@ -319,7 +320,12 @@ function renderClients() {
       if (typeof info.micLevel === 'number') {
         diagParts.push('マイク ' + info.micLevel.toFixed(3));
       }
-      if (typeof info.clapCount === 'number') {
+      // 拍手と低音トリガーは分けて表示する (どちらも枠内回数)。
+      // clapOnlyCount が無い旧クライアントでは、通算 clapCount
+      // (低音トリガー分も含む) を従来どおり表示する
+      if (typeof info.clapOnlyCount === 'number') {
+        diagParts.push('拍手検出 ' + info.clapOnlyCount + '回（枠内）');
+      } else if (typeof info.clapCount === 'number') {
         diagParts.push('拍手検出 ' + info.clapCount + '回');
       }
       if (typeof info.thumpCount === 'number') {

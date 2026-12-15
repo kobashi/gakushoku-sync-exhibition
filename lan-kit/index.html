@@ -4793,7 +4793,8 @@ function makeInteractive(env) {
    * 「候補」を、mean>70 の立ち上がりエッジで 1 回と数え、弾かれた
    * 理由別 (ガード窓中 / 不応期 / 立ち上がり不足 / 平坦度不足) に
    * 数える。1 回の拍手は複数ティックにまたがるためエッジで数える。
-   * 検出成功は既存の clapSeq 側で数える。判定条件・順序は従来どおり
+   * 検出成功の回数は tryLocalClap 側で st.count に数える (枠内・
+   * 拍手のみ)。判定条件・順序は従来どおり
    * で、カウンタ追加による検出挙動の変更はない。 */
   function clapDiag(st) {
     if (!st.diag) st.diag = { guard: 0, refractory: 0, rise: 0, flat: 0 };
@@ -4874,7 +4875,7 @@ function makeInteractive(env) {
     stream: null, video: null, analyser: null, audioSrc: null,
     mcan: null, mctx: null, prevLuma: null,
     freqBuf: null, timeBuf: null,
-    clapSt: { prevMean: 0, lastClap: 0, guardUntil: 0,
+    clapSt: { prevMean: 0, lastClap: 0, guardUntil: 0, count: 0,
       diag: { guard: 0, refractory: 0, rise: 0, flat: 0 } },
     thumpSt: { prevMean: 0, lastThump: 0, count: 0 },
     tickTimer: null
@@ -4935,6 +4936,7 @@ function makeInteractive(env) {
     micHpLastCost = micHpCost(level);
     micHp -= micHpLastCost;
     if (micHp <= 0) micHpLocked = true;
+    sensor.clapSt.count++;   // 拍手のみの枠内回数 (診断表示用)
     sensor.clapSeq++;
     sensor.clapAt = now;
     onLocalClap();
@@ -5003,6 +5005,7 @@ function makeInteractive(env) {
       micHpLocked: !!micHpLocked,
       micLevel: Math.round(sensor.level * 1000) / 1000,
       clapCount: sensor.clapSeq,
+      clapOnlyCount: sensor.clapSt.count,
       clapGuardCount: diag.guard,
       clapRefractoryCount: diag.refractory,
       clapRiseCount: diag.rise,
@@ -5680,10 +5683,12 @@ function makeInteractive(env) {
       sensorStart(); senseStart(); audioStart();
       E = [0, 0, 0, 0, 0, 0]; waves = []; flashes = [];
       micHpReset(t);
-      // 拍手診断カウンタは枠ごとに数え直す。clapSeq (検出成功) は
-      // 台間連携 /sense の通し番号なのでリセットしない
+      // 拍手診断カウンタは枠ごとに数え直す。clapSeq は台間連携
+      // /sense の通し番号 (低音トリガー分も含む) なのでリセット
+      // しない。表示用の拍手のみ回数と低音回数は枠ごとに数え直す
       sensor.clapSt.diag = { guard: 0, refractory: 0, rise: 0, flat: 0 };
-      sensor.thumpSt.count = 0;   // 低音トリガー回数も枠ごとに数え直す
+      sensor.clapSt.count = 0;
+      sensor.thumpSt.count = 0;
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
       lastPatStep = null; climaxRungFor = {};
       ambientTickSeen = -1; padChordIdx = -1;
@@ -6707,7 +6712,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.5.0';
+  var PAGE_VERSION = '3.5.1';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
@@ -6749,6 +6754,7 @@ function makeInteractive(env) {
         payload.micHpLocked = diag.micHpLocked;
         payload.micLevel = diag.micLevel;
         payload.clapCount = diag.clapCount;
+        payload.clapOnlyCount = diag.clapOnlyCount;
         payload.clapGuardCount = diag.clapGuardCount;
         payload.clapRefractoryCount = diag.clapRefractoryCount;
         payload.clapRiseCount = diag.clapRiseCount;
