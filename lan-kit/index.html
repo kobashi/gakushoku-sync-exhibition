@@ -5195,8 +5195,10 @@ function makeInteractive(env) {
   function bell(freq, vol, delaySec, decay) {
     if (!audio.ctx || !audio.live) return;
     var t0 = audio.ctx.currentTime + (delaySec || 0);
-    // 自機のベル再生直後は拍手検出にガード窓を置く
-    var gUntil = env.absNow() + (delaySec || 0) * 1000 + 280;
+    // 自機のベル再生直後は拍手検出にガード窓を置く。ベルは狭帯域で
+    // 平坦度条件でも弾けるため、ガードは二重の安全策として短め (140ms)。
+    // 長くすると HP 回復中の拍手を取りこぼす (実機診断で確認)。
+    var gUntil = env.absNow() + (delaySec || 0) * 1000 + 140;
     if (gUntil > sensor.clapSt.guardUntil) sensor.clapSt.guardUntil = gUntil;
     var parts = [[1, 1.0, decay || 3.2], [2.76, 0.32, 1.5], [5.40, 0.10, 0.7]];
     for (var i = 0; i < parts.length; i++) {
@@ -5258,7 +5260,8 @@ function makeInteractive(env) {
   function musicBox(freq, vol, delaySec, decay, accent, timbre) {
     if (!audio.ctx || !audio.live) return;
     var t0 = audio.ctx.currentTime + (delaySec || 0);
-    var gUntil = env.absNow() + (delaySec || 0) * 1000 + 300;
+    // ガード窓はベルと同様に短め (150ms)。狭帯域音は平坦度条件で弾ける
+    var gUntil = env.absNow() + (delaySec || 0) * 1000 + 150;
     if (gUntil > sensor.clapSt.guardUntil) sensor.clapSt.guardUntil = gUntil;
     var tb = timbre === 1 ? MB_TIMBRE_BACK
                           : (MB_TIMBRE_FRONT[accent] || MB_TIMBRE_FRONT[0]);
@@ -6642,7 +6645,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.4.6';
+  var PAGE_VERSION = '3.4.7';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
