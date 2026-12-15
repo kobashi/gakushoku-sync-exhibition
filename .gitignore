@@ -1,2 +1,9 @@
 /lan-kit/content.json
 /lan-kit/content.json.tmp
+/lan-kit/messages.json
+/lan-kit/dice.json
+/lan-kit/seq.json
+/lan-kit/*.json.tmp
+/lan-kit/client.log
+/lan-kit/client.log.*
+__pycache__/
