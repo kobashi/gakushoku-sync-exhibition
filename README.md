@@ -4,6 +4,12 @@
 
 統合版 v3.8.0 ／ クリスマス v3.5.1 ／ 漂光 第6版 ／ [共同開発とブランチ運用](DEVELOPMENT.md) ／ [AI向け作業指針](AGENTS.md)
 
+## 漂光の開発版・実機検証
+
+[設計・運用資料](docs/README.md) ／ [印刷用検証票（A4・3ページ）](docs/validation/field-kit.pdf) ／ [更新と復旧](docs/operation/installation.md)
+
+三角測量の検証対象は feature/aquarium の a43e76f。正式な統合版 v3.8.0 以降に追加した機能を含みます。
+
 ## LAN版のコンテンツ選択
 
 [展示切替](http://192.168.211.4:8000/control) で再生する作品を選び、[クリスマス専用](http://192.168.211.4:8000/control/christmas) と [漂光専用](http://192.168.211.4:8000/control/aquarium) のリモコンでそれぞれ操作します。漂光の視差は専用リモコンで切り替えます。左端のiMacが選択を保存し、従来のスケジュール起動時にも適用します。[更新手順](lan-kit/README.md) と [漂光の試写・カメラ設定](lan-kit/AQUARIUM.md) を参照してください。
