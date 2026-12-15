@@ -4826,25 +4826,31 @@ function makeInteractive(env) {
   /* ---------- マイク反応のヒットポイント (台ごとに独立) ----------
    * 拍手などの離散トリガーが連発し続けないよう、実際に発動した
    * マイクトリガーごとに、トリガー音のレベルに応じて HP を消費
-   * する。HP が半分を切ると、その台のマイクは無反応になる
-   * (拍手トリガーも、ざわめきによる明るさ・ベル反応も止める)。
-   * カメラの動き反応は HP によらず従来どおり。HP は時間経過で
-   * 回復し、半分以上に戻るとマイク反応が再開する。他台へ送る
-   * 音量・拍手カウンタも発生元の台で止めるため、無反応中は
-   * 他台のざわめきやフラッシュにも混ざらない。 */
+   * する。マイクが反応するのは HP が 0 より大きい間だけ。HP が
+   * 0 以下になるとロックアウトし、自動回復で全快 (100) になる
+   * までマイクは無反応 (拍手トリガーも、ざわめきによる明るさ・
+   * ベル反応も止める)。カメラの動き反応は HP によらず従来どおり。
+   * HP は消費でマイナスにも入るが、ゲージ表示は 0 で止める。
+   * 回復はマイナス分も含めて毎秒 3 で進み、100 に達した時点で
+   * マイク反応が再開する。他台へ送る音量・拍手カウンタも発生元
+   * の台で止めるため、ロックアウト中は他台のざわめきや
+   * フラッシュにも混ざらない。 */
   var MIC_HP_MAX = 100;
-  var MIC_HP_GATE = 50;              // これを切るとマイク無反応
-  var MIC_HP_REGEN_PER_S = 2;        // 毎秒の回復量
+  var MIC_HP_REGEN_PER_S = 3;        // 毎秒の回復量
   var micHp = MIC_HP_MAX;
+  var micHpLocked = false;           // HP が 0 以下でロックアウト中
   var micHpLastRecoverAt = 0;
   var micHpLastCost = 0;
   var micHpGauge = null;             // 直近に描いたゲージ (検証用)
   function micAvailable() { return !!STUB || !!sensor.analyser; }
-  function micHpResponsive() { return micAvailable() && micHp >= MIC_HP_GATE; }
+  function micHpResponsive() {
+    return micAvailable() && !micHpLocked && micHp > 0;
+  }
   function effectiveMicLevel() { return micHpResponsive() ? sensor.level : 0; }
   function micHpCost(level) { return 10 + 20 * clamp(level || 0, 0, 1); }
   function micHpReset(now) {
     micHp = MIC_HP_MAX;
+    micHpLocked = false;
     micHpLastRecoverAt = now || 0;
     micHpLastCost = 0;
     micHpGauge = null;
@@ -4854,13 +4860,17 @@ function makeInteractive(env) {
     var dt = clamp((now - micHpLastRecoverAt) / 1000, 0, 60);
     micHpLastRecoverAt = now;
     if (dt > 0) micHp = Math.min(MIC_HP_MAX, micHp + MIC_HP_REGEN_PER_S * dt);
+    // ロックアウトは全快 (100) に達した時点で解除する
+    if (micHpLocked && micHp >= MIC_HP_MAX) micHpLocked = false;
   }
   // 拍手トリガー発動直前の HP 判定。発動した場合だけ消費し、
-  // 他台へ配る拍手カウンタもそのときだけ進める。
+  // 他台へ配る拍手カウンタもそのときだけ進める。消費で HP が
+  // 0 以下になったらロックアウトする (HP 自体はマイナスまで進む)。
   function tryLocalClap(level, now) {
     if (!micHpResponsive()) return false;
     micHpLastCost = micHpCost(level);
-    micHp = Math.max(0, micHp - micHpLastCost);
+    micHp -= micHpLastCost;
+    if (micHp <= 0) micHpLocked = true;
     sensor.clapSeq++;
     sensor.clapAt = now;
     onLocalClap();
@@ -4868,7 +4878,7 @@ function makeInteractive(env) {
   }
   function micHpState() {
     return {
-      hp: micHp, max: MIC_HP_MAX, gate: MIC_HP_GATE,
+      hp: micHp, max: MIC_HP_MAX, locked: micHpLocked,
       responsive: micHpResponsive(), available: micAvailable(),
       level: sensor.level, effectiveLevel: effectiveMicLevel(),
       lastCost: micHpLastCost, regenPerS: MIC_HP_REGEN_PER_S,
@@ -4877,7 +4887,8 @@ function makeInteractive(env) {
   }
   // 画面上部の細い HP ゲージ。インタラクティブ中かつマイクが
   // 使える台だけに、展示を邪魔しない控えめな配色で出す。
-  // 半分を切って無反応の間は灰色寄りにして状態が分かるようにする。
+  // ロックアウト中は灰色寄りにして状態が分かるようにする。
+  // HP がマイナスの間もゲージ表示は 0 で止まる。
   function drawMicHpGauge() {
     if (sensor.demo || !micAvailable()) { micHpGauge = null; return; }
     var h = Math.max(3, Math.round(H * 0.004));
@@ -4890,7 +4901,7 @@ function makeInteractive(env) {
     micHpGauge = {
       x: 0, y: 0, w: W, h: h, fillW: fillW,
       hp: micHp, ratio: clamp(micHp / MIC_HP_MAX, 0, 1),
-      responsive: responsive, visible: true
+      responsive: responsive, locked: micHpLocked, visible: true
     };
   }
 
@@ -6535,7 +6546,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.4.0';
+  var PAGE_VERSION = '3.4.1';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
