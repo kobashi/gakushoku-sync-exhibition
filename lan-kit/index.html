@@ -2256,7 +2256,8 @@ function makeEditionA(env) {
   })();
 
   function draw() {
-    if (!env.isVisible()) { requestAnimationFrame(draw); return; }
+    requestAnimationFrame(draw);   // 例外が起きても次フレームが予約済みになるよう先頭で予約
+    if (!env.isVisible()) return;
     window.__wd.tick.A++;
     var t = nowMs();
     var ts = t / 1000;
@@ -2385,7 +2386,6 @@ function makeEditionA(env) {
         'fw=' + fwStats.mode + ' shells=' + fwStats.shells + ' sparks=' + fwStats.sparks + '\n' +
         'offset=' + Math.round(env.clockOffset()) + 'ms rtt=' + env.lastRtt() + 'ms';
     }
-    requestAnimationFrame(draw);
   }
 
   // テスト・確認用のフック (debug=1 のときだけ公開)
@@ -4121,7 +4121,8 @@ function makeEditionB(env) {
   })();
 
   function draw() {
-    if (!env.isVisible()) { requestAnimationFrame(draw); return; }
+    requestAnimationFrame(draw);   // 例外が起きても次フレームが予約済みになるよう先頭で予約
+    if (!env.isVisible()) return;
     window.__wd.tick.B++;
     var t = nowMs();
     var ts = t / 1000;
@@ -4236,7 +4237,6 @@ function makeEditionB(env) {
         'fw=' + fwStats.mode + ' shells=' + fwStats.shells + ' sparks=' + fwStats.sparks + '\n' +
         'offset=' + Math.round(env.clockOffset()) + 'ms rtt=' + env.lastRtt() + 'ms';
     }
-    requestAnimationFrame(draw);
   }
 
   // テスト・確認用のフック (debug=1 のときだけ公開)
@@ -6070,7 +6070,10 @@ function makeInteractive(env) {
     ctx.globalCompositeOperation = 'lighter';
     for (var i = waves.length - 1; i >= 0; i--) {
       var w = waves[i];
-      var age = (t - w.t0) / 1000;
+      // t0 は発生瞬間の absNow、t はフレーム冒頭の時刻。フレーム処理中に
+      // 1ms 境界を跨ぐと age が -1ms になり、半径が負になって ellipse が
+      // IndexSizeError を投げる (実機ログの -1.0472 はこの値)。0 で止める。
+      var age = Math.max(0, (t - w.t0) / 1000);
       if (age > 3) { waves.splice(i, 1); continue; }
       var lx = w.zx - off;
       var r = age * vw * 0.085;
@@ -6098,7 +6101,7 @@ function makeInteractive(env) {
   function drawFlashes(t, bright) {
     for (var i = flashes.length - 1; i >= 0; i--) {
       var f = flashes[i];
-      var age = (t - f.t0) / 1000;
+      var age = Math.max(0, (t - f.t0) / 1000);
       if (age > 0.9) { flashes.splice(i, 1); continue; }
       var a = f.str * Math.pow(1 - age / 0.9, 2) * 0.34 * bright;
       if (a <= 0.003) continue;
@@ -6449,7 +6452,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.3.0';
+  var PAGE_VERSION = '3.3.1';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
@@ -7167,6 +7170,7 @@ function makeInteractive(env) {
   if (debug) dbgMaster.style.display = 'block';
 
   function masterLoop() {
+    requestAnimationFrame(masterLoop);   // 例外が起きても次フレームが予約済みになるよう先頭で予約
     window.__wd.tick.M++;
     var t = serverNow();
     var info = dispInfo(t);
@@ -7222,7 +7226,6 @@ function makeInteractive(env) {
                    : 'mode=exhibition') +
         '\n' + dayTimeline(t).join('\n');
     }
-    requestAnimationFrame(masterLoop);
   }
 
   makeEditionA(envA);
