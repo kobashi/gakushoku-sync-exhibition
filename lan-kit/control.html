@@ -80,12 +80,30 @@
   ul.clogs li span { color: #9db4cc; font-size: 12.5px; margin-right: 8px; }
   ul.clogs li.warn { border-color: #a97c2f; }
   ul.clogs li.bad { border-color: #c05050; }
+  #selector button { min-height:70px; padding:10px 2px; font-size:13px; }
+  #selector [aria-pressed="true"] { background:#134b4b; border-color:#63e7cc; color:#d7fff5; }
+  #selector [aria-pressed="true"] small { color:#9ef5dc; }
+  #selector [aria-pressed="true"]::before { content:"✓"; }
+  #contentError:empty { display:none; }
+  #contentLabel { color:#80e4cf; font-weight:600; }
+  @media(max-width:380px){ #selector button { font-size:12px } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.4.7</span></div>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.5.0</span></div>
+
+  <section id="selector">
+    <h2>コンテンツ選択 <span id="contentLabel" role="status">接続中…</span></h2>
+    <div class="grid">
+      <button data-content="christmas" disabled>クリスマス<small>既存の展示</small></button>
+      <button data-content="aquarium" disabled>漂光・通常<small>カメラなし</small></button>
+      <button data-content="aquarium-camera" disabled>漂光・視差<small>カメラ使用</small></button>
+    </div>
+    <div class="note" style="margin-top:10px">全6台に反映し、次回の自動起動後も選択を維持します。</div>
+    <div class="err" id="contentError" role="alert"></div>
+  </section>
 
   <section>
     <h2>現在の状態</h2>
@@ -104,6 +122,7 @@
     </div>
   </section>
 
+  <div id="christmasControls">
   <section>
     <h2>展示の強制切替</h2>
     <div class="rowlabel">版A（正版）</div>
@@ -197,6 +216,7 @@
     <div class="note" style="margin-top:8px">出目（どの面が出るか）はサーバが決めるので全台で必ず一致しますが、表示する文字は台ごとに別のセットを設定できます。各台の「全台にコピー」で、その台の 6 面を 5 台全てに同じセットとして保存できます。複合絵文字（❄️・👍🏽・🇯🇵・👨‍👩‍👧・1️⃣ など）も 1 文字として設定できます。文字セットと履歴はサーバに保存され、再起動しても残ります（履歴は最新50件）。「全台の文字セットを初期値に戻す」で全台の面を初期値（壱・弐・参・肆・伍・陸）に戻せます。「履歴をクリア」は履歴だけを消し、文字セットは変わりません。</div>
     <div class="err" id="diceErr"></div>
   </section>
+  </div>
 </div>
 
 <script>
@@ -374,9 +394,44 @@ function renderClients() {
   empty.style.display = logs.length ? 'none' : 'block';
 }
 
+var contentLabels = {christmas:'クリスマス', aquarium:'漂光・通常', 'aquarium-camera':'漂光・視差'};
+var contentButtons = document.querySelectorAll('#selector button');
+var savingContent = false;
+function showSelection() {
+  var key = state && state.content;
+  document.getElementById('contentLabel').textContent = savingContent ? '保存中…' :
+    (contentLabels[key] || 'サーバ更新が必要です');
+  contentButtons.forEach(function(btn) {
+    var current = btn.dataset.content === key;
+    btn.setAttribute('aria-pressed', String(current));
+    btn.disabled = savingContent || !contentLabels[key];
+  });
+}
+contentButtons.forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    if (!state || savingContent || state.content === btn.dataset.content) return;
+    savingContent = true;
+    showSelection();
+    send({cmd:'content.select',content:btn.dataset.content}, 'contentError', null, function() {
+      savingContent = false;
+      showSelection();
+    });
+  });
+});
+
 function render() {
   var el = document.getElementById('status');
   if (!state) { el.textContent = 'サーバに接続できません'; return; }
+  showSelection();
+  var water = state.content === 'aquarium' || state.content === 'aquarium-camera';
+  document.getElementById('christmasControls').hidden = water;
+  if (water) {
+    el.textContent = state.content === 'aquarium-camera'
+      ? '漂光・視差　各台のカメラで共通の視点を追跡します。無人時は通常視点に戻ります。'
+      : '漂光・通常　カメラを使わずに6面でアクアリウムを再生します。';
+    renderClients();
+    return;
+  }
   var ex = state.exhibit, io = state.inter;
   var lines = [];
   if (ex.mode === 'force') {
@@ -427,17 +482,22 @@ function render() {
 }
 
 function refresh() {
+  if (savingContent) return;
+  var epoch = selectionEpoch;
   fetch('/state', { cache: 'no-store' }).then(function (r) { return r.json(); })
-    .then(function (d) { state = d; render(); })
+    .then(function (d) { if (epoch === selectionEpoch) { state = d; render(); } })
     .catch(function () { /* 次のポーリングで再試行 */ });
 }
 
-function send(payload, errId, onOk) {
+var selectionEpoch = 0;
+function send(payload, errId, onOk, done) {
+  if (done) selectionEpoch++;
   var err = document.getElementById(errId || 'err');
   err.textContent = '';
   fetch('/control', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(6000) : undefined,
     body: JSON.stringify(payload)
   }).then(function (r) {
     return r.json().then(function (d) {
@@ -447,8 +507,10 @@ function send(payload, errId, onOk) {
   }).then(function (d) {
     state = d; if (onOk) onOk(); render();
   }).catch(function (e) {
-    err.textContent = '送信できませんでした: ' + e.message;
-  });
+    err.textContent = e.message === 'save failed' ? '保存できません。サーバのフォルダの書き込み権限と空き容量を確認してください。' :
+      e.message === 'unknown or incomplete content' ? '展示に必要なファイルがサーバにありません。' :
+      '送信できませんでした: ' + e.message;
+  }).then(function(){ if (done) done(); });
 }
 
 document.querySelectorAll('button[data-cmd]').forEach(function (btn) {

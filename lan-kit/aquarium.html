@@ -14,6 +14,30 @@ pre{position:absolute;top:0;left:1em;background:#00131fca;font:16px monospace}
 const canvas=document.querySelector('canvas'), info=document.querySelector('pre');
 const q=new URLSearchParams(location.search), panel=Number(q.get('panel'))||0;
 const low=q.get('quality')==='low', overview=panel===0, debug=q.get('debug')==='1';
+let renderedAt=0;
+const programme=document.documentElement.dataset.content;
+const interaction=programme?(programme==='aquarium-camera'?'1':'0'):q.get('interactive');
+// Keep the return path to Christmas alive even on a panel without WebGL.
+if(programme){
+  let lastReport=0;
+  async function watchSelection(){
+    try{
+      const res=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout(3000)});
+      const state=await res.json();
+      if(state.content&&state.content!==programme){location.reload();return}
+      if(panel&&Date.now()-lastReport>10000){
+        lastReport=Date.now();
+        const failed=!renderedAt || Date.now()-renderedAt>15000;
+        const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
+        await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.5.0',errors:failed?1:0}),
+          signal:AbortSignal.timeout(2000)});
+      }
+    }catch{} // Continue the current programme while the server is unreachable.
+    setTimeout(watchSelection,1000);
+  }
+  setTimeout(watchSelection,100);
+}
 const gl=canvas.getContext('webgl',{alpha:false,antialias:false,depth:false});
 function fail(message){info.textContent=message;throw Error(message)}
 if(!gl) fail('WebGL を有効にして再読み込みしてください');
@@ -506,8 +530,8 @@ async function sync(){
 }
 // Number keys select a panel for desk review, 0 restores the panorama.
 addEventListener('keydown',e=>{
- if(e.key.toLowerCase()==='d'&&!e.repeat){
-   if(q.get('interactive')==='demo')q.delete('interactive');
+ if(!programme&&e.key.toLowerCase()==='d'&&!e.repeat){
+   if(interaction==='demo')q.delete('interactive');
    else{q.set('interactive','demo');if(overview)q.set('panel','1')}
    location.search=q.toString();
  }
@@ -518,7 +542,7 @@ addEventListener('keydown',e=>{
 const fixed=q.has('at')?Number(q.get('at')):null;
 if(location.protocol!=='file:'&&fixed===null)sync();
 // Offline rehearsal. 'D' switches to pointer control without starting a camera.
-if(q.get('interactive')==='demo'){
+if(interaction==='demo'){
  document.body.style.cursor='crosshair';
  const target=[3,0,.22,0],current=target.slice();
  let then=performance.now();
@@ -534,7 +558,7 @@ if(q.get('interactive')==='demo'){
    for(let i=0;i<4;i++)current[i]+=(target[i]-current[i])*dt/(175+dt);
    return current;
  };
-}else if(q.get('interactive')==='1'&&!overview&&fixed===null){
+}else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
  tracker.src='head/view.js';
  tracker.onerror=()=>{window.aquariumStatus=()=>'  tracker unavailable'};
@@ -543,9 +567,9 @@ if(q.get('interactive')==='demo'){
 let last=-1,frames=0,start=performance.now();
 function loop(ms){
  const time=fixed??(Date.now()+offset)/1000;
- const frame=Math.floor((q.get('interactive')==='demo'?ms/1000:time)*(low?24:30));
+ const frame=Math.floor((interaction==='demo'?ms/1000:time)*(low?24:30));
  if(frame!==last){
-   draw(time);last=frame;frames++;
+   draw(time);renderedAt=Date.now();last=frame;frames++;
    if(debug&&ms-start>=1000){
      info.textContent='Panel '+panel+'  '+canvas.width+'×'+canvas.height+'  '+(frames*1000/(ms-start)).toFixed(1)+' fps  '+(rtt===null?'Local clock':'LAN '+rtt+' ms')+(window.aquariumStatus?.()||'');
      frames=0;start=ms;

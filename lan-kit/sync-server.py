@@ -613,9 +613,59 @@ def client_log_store(data):
         _client_log_append(rec)
 
 
+# The kiosk always requests /?panel=N&bezel=... . Persist only the programme,
+# independently of the temporary scene/dice overrides and sequencer settings.
+CONTENT_FILE = os.path.join(HERE, "content.json")
+CONTENT_PAGES = {"christmas": "index.html", "aquarium": "aquarium.html",
+                 "aquarium-camera": "aquarium.html"}
+CONTENT = "christmas"
+
+
+def _content_ready(name):
+    if not isinstance(name, str_types) or name not in CONTENT_PAGES:
+        return False
+    files = [CONTENT_PAGES[name]]
+    if name == "aquarium-camera":
+        files += ["head/view.js", "head/detect.js", "head/pico.js", "head/facefinder"]
+    return all(os.path.isfile(os.path.join(HERE, f)) for f in files)
+
+
+def _content_load():
+    global CONTENT
+    CONTENT = "christmas"
+    if not os.path.exists(CONTENT_FILE):
+        return
+    try:
+        with open(CONTENT_FILE, "rb") as f:
+            name = json.loads(f.read().decode("utf-8"))["content"]
+        if not _content_ready(name):
+            raise ValueError("unknown or incomplete content")
+        CONTENT = name
+    except (IOError, OSError, ValueError, KeyError, TypeError) as e:
+        _log("content.json: using christmas (%s)" % e)
+
+
+def _select_content(name):
+    global CONTENT
+    if not _content_ready(name):
+        raise ValueError("unknown or incomplete content")
+    with CTL_LOCK:
+        tmp = CONTENT_FILE + ".tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(json.dumps({"content": name}).encode("utf-8"))
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(tmp, CONTENT_FILE)
+        except (OSError, IOError):
+            raise IOError("content.json save failed")
+        CONTENT = name
+
+
 def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
+        content = CONTENT
         exhibit = dict(CTL["exhibit"])
         inter = dict(CTL["inter"])
         dice = dict(CTL["dice"])
@@ -633,7 +683,7 @@ def ctl_snapshot():
     with CLIENT_LOCK:
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
-    return {"now": now, "exhibit": exhibit, "inter": inter,
+    return {"now": now, "content": content, "exhibit": exhibit, "inter": inter,
             "messages": msgs, "dice": dice, "sequencer": sequencer,
             "clients": clients, "clientLogs": client_logs}
 
@@ -643,7 +693,9 @@ def ctl_command(data):
     不正なコマンドは ValueError (→ 400)。"""
     cmd = data.get("cmd")
     now = int(time.time() * 1000)
-    if cmd in ("exhibit.force", "exhibit.auto"):
+    if cmd == "content.select":
+        _select_content(data.get("content"))
+    elif cmd in ("exhibit.force", "exhibit.auto"):
         with CTL_LOCK:
             ex = CTL["exhibit"]
             prev = None
@@ -943,6 +995,9 @@ def handle_post(handler):
             return
         try:
             snap = ctl_command(data)
+        except (IOError, OSError):
+            _send_json(handler, 500, {"error": "save failed"})
+            return
         except ValueError as e:
             _send_json(handler, 400, {"error": str(e)})
             return
@@ -1038,10 +1093,16 @@ def handle_get(handler):
         handler.end_headers()
         handler.wfile.write(body)
         return
-    if handler.path == "/" or handler.path.startswith("/?"):
-        # トップは index.html をキャッシュなしで返す
-        with open(os.path.join(HERE, "index.html"), "rb") as f:
+    if handler.path.split("?", 1)[0] in ("/", "/index.html"):
+        with CTL_LOCK:
+            content = CONTENT
+        with open(os.path.join(HERE, CONTENT_PAGES[content]), "rb") as f:
             data = f.read()
+        # The standalone aquarium.html preview never follows remote commands.
+        if content != "christmas":
+            data = data.replace(b'<html lang="ja">',
+                                b'<html lang="ja" data-content="' +
+                                content.encode("ascii") + b'">', 1)
         handler.send_response(200)
         handler.send_header("Content-Type", "text/html; charset=utf-8")
         handler.send_header("Content-Length", str(len(data)))
@@ -1067,6 +1128,7 @@ def log_filtered(handler, fmt, args):
 if __name__ == "__main__":
     if not PY3:
         os.chdir(HERE)
+    _content_load()
     _msg_load()
     _dice_load()
     _seq_load()

@@ -6605,6 +6605,10 @@ function makeInteractive(env) {
   function pollCtl() {
     fetch('/state', { cache: 'no-store' }).then(function (r) { return r.json(); })
       .then(function (d) {
+        if (d && (d.content === 'aquarium' || d.content === 'aquarium-camera')) {
+          location.reload();
+          return;
+        }
         if (d && d.exhibit && d.inter) { ctl = d; ctlOkAt = serverNow(); noteSeqReload(d); }
       })
       .catch(function () { /* 失敗時は前回値を保持 (古くなれば自動扱い) */ });
