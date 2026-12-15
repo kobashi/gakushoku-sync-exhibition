@@ -41,3 +41,11 @@ for(const W of [640,1280])for(const width of [384,512,640]){
   assert.deepEqual(s.next(10,W,.25,.5,width,false),{state:'FIXED',x:0,y:.25,w:1,h:.5});
 }
 console.log('Zoom scan, tracking, geometry and recovery OK');
+const guided=new ZoomScan();
+guided.guide(10,[.83,.45,.06,.13]);
+const frame=guided.next(20,1280,.25,.5,384,true);
+assert.equal(frame.state,'GUIDED');
+assert(frame.x<=.83&&frame.x+frame.w>=.83&&frame.y>=.25&&frame.y+frame.h<=.75);
+assert.equal(guided.target,null);
+assert.equal(guided.next(320,1280,0,1,384,true).state,'SEARCH');
+assert.equal(guided.next(50,1280,0,1,384,false).state,'FIXED');

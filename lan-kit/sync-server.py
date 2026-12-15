@@ -56,6 +56,7 @@ http の /time は mixed-content 規制で読めないため、LAN 同期を使�
 from __future__ import print_function
 
 import json
+import math
 import os
 import random
 import sys
@@ -634,6 +635,8 @@ WATER_OPTIONS = {
     "gain": (1, .5, 1.35),
     "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
     "height6": (0, 810, 540),
+    "fusion": ("multi", "single"),
+    "spacing": (528,),
     "scan": ("fixed", "auto", "hd"),
     "detector": ("yunet", "pico"),
 }
@@ -645,6 +648,8 @@ PITCH_VALUES = (0,) + tuple(range(1, 31)) + tuple(range(-30, 0))
 WATER_OPTIONS.update(dict.fromkeys(PITCH_KEYS, PITCH_VALUES))
 
 
+LENS_KEYS = tuple("lens%d" % n for n in range(1, 7))
+WATER_OPTIONS.update(dict.fromkeys(LENS_KEYS, ([60, 0, 0],)))
 ROI_KEYS = tuple("roi%d" % n for n in range(1, 7))
 # [top %, bottom %, processing width]. Keep full height for existing setups.
 WATER_OPTIONS.update(dict.fromkeys(ROI_KEYS, ([0, 100, 384],)))
@@ -662,6 +667,12 @@ WAVE_AT = 0
 
 
 def _valid_option(key, value):
+    if key == "spacing":
+        return type(value) is int and 450 <= value <= 800
+    if key in LENS_KEYS:
+        return (isinstance(value, list) and len(value) == 3 and
+                all(_is_number(v) and lo <= v <= hi for v, lo, hi in
+                    zip(value, (35, -25, -200), (95, 25, 200))))
     if key in ROI_KEYS:
         return (isinstance(value, list) and len(value) == 3
                 and all(type(n) is int for n in value)
@@ -705,7 +716,12 @@ def _water_command(cmd, data):
         _save_selection(CONTENT, new, CAMERA_PREF)
         # Keep simulated time continuous when changing the common playback rate.
         WATER_OFFSET += now * (WATER["speed"] - new["speed"])
-        WATER = new
+        geometry = LENS_KEYS + PITCH_KEYS + ("spacing", "fusion", "scan")
+        with VIEW_LOCK:
+            changed = any(new[k] != WATER[k] for k in geometry)
+            WATER = new
+            if changed:
+                VIEW.__init__()
         if cmd == "aquarium.reset":
             WAVE_AT = 0
 
@@ -994,10 +1010,200 @@ def _send_json(handler, code, obj):
     handler.wfile.write(body)
 
 
+# Metres from the middle of the camera row. Positive Y is up, Z faces the audience.
+class Optics(object):
+    def __init__(self, settings, panel):
+        fov, yaw, height = settings["lens%d" % panel]
+        self.x = (panel-3.5)*settings["spacing"]*.001
+        self.y = height*.001
+        self.f = .5/math.tan(math.radians(fov/2.))
+        a, b = math.radians(yaw), math.radians(settings["pitch%d" % panel])
+        self.c, self.s = math.cos(a), math.sin(a)
+        self.cp, self.sp = math.cos(b), math.sin(b)
+
+    def ray(self, box, aspect):
+        u, v = (box[0]-.5)/self.f, (.5-box[1])/aspect/self.f
+        z = self.cp-v*self.sp
+        depth = z*self.c-u*self.s
+        if depth < .2:
+            return None
+        # x(z), y(z) slopes and physical face width per metre of depth.
+        return ((u*self.c+z*self.s)/depth, (self.sp+v*self.cp)/depth,
+                box[2]/(self.f*depth))
+
+    def project(self, point):
+        x, y, z = point[0]-self.x, point[1]-self.y, point[2]
+        forward = x*self.s+z*self.c
+        depth = forward*self.cp+y*self.sp
+        if depth <= .15:
+            return None
+        k = self.f/depth
+        return [.5+k*(x*self.c-z*self.s), k*(forward*self.sp-y*self.cp), .16*k]
+
+
+def separation(a, b):
+    return math.sqrt(sum((x-y)**2 for x, y in zip(a, b)))
+
+
+class AxisFilter(object):
+    # Constant velocity Kalman filter with acceleration process noise.
+    def __init__(self, x):
+        self.x, self.v = x, 0.
+        self.a, self.b, self.c = .003, 0., .8
+
+    def correct(self, x, dt, noise):
+        a = self.a+2*dt*self.b+dt*dt*self.c+4*dt**4
+        b = self.b+dt*self.c+8*dt**3
+        c = self.c+16*dt**2
+        k, l = a/(a+noise), b/(a+noise)
+        self.x += dt*self.v
+        err = x-self.x
+        self.x += k*err
+        self.v = min(2., max(-2., self.v+l*err))
+        self.a, self.b, self.c = (1-k)*a, (1-k)*b, c-l*b
+
+
+class MultiView(object):
+    def __init__(self, settings):
+        self.spacing = settings["spacing"]*.001
+        self.cams = dict((i, Optics(settings, i)) for i in range(1, 7))
+        self.rays, self.axes, self.members = {}, [], []
+        self.at, self.error, self.trail = 0, 0., []
+        self.pending = None
+
+    def predict(self, now):
+        dt = min(.35, max(0., (now-self.at)*.001))
+        return [a.x+dt*a.v for a in self.axes]
+
+    def fit(self, ids):
+        # Least squares intersection in the XZ and YZ planes at one common Z.
+        rows = [(self.cams[i].x, self.cams[i].y)+self.rays[i][1][:2] for i in ids]
+        x, y, u, v = [sum(col)/float(len(rows)) for col in zip(*rows)]
+        den = sum((a-u)**2+(b-v)**2 for _, _, a, b in rows)
+        if den < .004:
+            return None
+        z = -sum((p-x)*(a-u)+(q-y)*(b-v) for p, q, a, b in rows)/den
+        if .3 <= z <= 5.:
+            return [x+u*z, y+v*z, z]
+
+    def residual(self, i, pos):
+        cam = self.cams[i]
+        u, v, size = self.rays[i][1]
+        x, y, z = pos
+        if not .095 <= size*z <= .245:
+            return 99.
+        return math.hypot(x-cam.x-z*u, y-cam.y-z*v)
+
+    def observe(self, now, panel, stamp, box, aspect):
+        self.rays = dict((i, r) for i, r in self.rays.items() if 0 <= now-r[0] <= 300)
+        if self.axes and now-self.at > 700:
+            self.axes, self.members, self.trail = [], [], []
+            self.pending = None
+        if not box or not aspect or stamp is None or not 0 <= now-stamp <= 300:
+            return
+        ray = self.cams[panel].ray(box, aspect)
+        if not ray or stamp <= self.rays.get(panel, (-1,))[0]:
+            return
+        self.rays[panel] = (stamp, ray)
+        best = None
+        # Seed with pairs including this new measurement. Old pairs cannot renew a track.
+        for other in self.rays:
+            if other == panel:
+                continue
+            t = self.rays[other][0]
+            if abs(t-stamp) > 140:
+                continue
+            pos = self.fit([panel, other])
+            if not pos:
+                continue
+            ids = [i for i, (at, r) in self.rays.items()
+                   if max(t, stamp)-140 <= at <= min(t, stamp)+140
+                   and self.residual(i, pos) < .045+.018*pos[2]
+                   and .66 < r[2]/max(.001, ray[2]) < 1.5]
+            if panel not in ids or other not in ids:
+                continue
+            # All contributors must fit in a single time window.
+            earliest = min(self.rays[i][0] for i in ids)
+            ids = [i for i in ids if self.rays[i][0]-earliest <= 140]
+            pos = self.fit(ids)
+            if not pos:
+                continue
+            err = max(self.residual(i, pos) for i in ids)
+            if err > .045+.018*pos[2]:
+                continue
+            distance = separation(pos, self.predict(now)) if self.axes and now-self.at < 450 else 0
+            rank = (len(ids), -err-.2*min(distance, 1.)-.03*pos[2])
+            if best is None or rank > best[0]:
+                best = rank, pos, ids, err
+        if not best:
+            return
+        _, pos, ids, err = best
+        at = int(sum(self.rays[i][0] for i in ids)/float(len(ids)))
+        if at < self.at:
+            return
+        dt = (at-self.at)*.001
+        if not self.axes or dt > .55:
+            self.axes = [AxisFilter(x) for x in pos]
+            self.trail = []
+        elif separation(self.predict(at), pos) > .38+dt*2:
+            # A different person needs repeated support before switching.
+            if not self.pending or at-self.pending[0] > 350 or separation(self.pending[1], pos) > .35:
+                self.pending = (at, pos)
+                return
+            if at-self.pending[0] < 90 or (dt < .24 and pos[2] >= self.axes[2].x*.85):
+                return
+            self.axes = [AxisFilter(x) for x in pos]
+            self.trail = []
+        elif dt >= .025:
+            for axis, x in zip(self.axes, pos):
+                axis.correct(x, dt, (.035+err)**2)
+        else:
+            if len(ids) > len(self.members):
+                # Refine a simultaneous pair with extra rays without advancing time.
+                weight = 1. if len(self.trail) == 1 else .2
+                for axis, x in zip(self.axes, pos):
+                    axis.x += weight*(x-axis.x)
+                self.members, self.error = sorted(ids), err
+                self.trail[-1] = [axis.x for axis in self.axes]
+            return
+        if self.pending and separation(pos, self.pending[1]) < .35:
+            self.pending = None
+        self.at, self.members, self.error = at, sorted(ids), err
+        self.trail = (self.trail+[[a.x for a in self.axes]])[-35:]
+
+    def target(self, now, owner, seen):
+        if not self.axes or now-self.at > 300:
+            return None
+        x, y, z = self.predict(now)
+        if z < .25:
+            return None
+        if owner not in self.members and owner in seen and seen[owner][1][2] > .18/z:
+            return None
+        height = -y/self.spacing
+        if abs(height) > .5:
+            height = math.copysign(1-.25/abs(height), height)
+        return [3+x/self.spacing, height, min(1., max(.04, .138564/z))]
+
+    def hint(self, now, panel):
+        if not self.axes or now-self.at > 500:
+            return None
+        return self.cams[panel].project(self.predict(now+160))
+
+    def debug(self, now):
+        live = self.axes and now-self.at <= 500
+        return dict(point=self.predict(now) if live else None,
+                    nextPoint=self.predict(now+160) if live else None,
+                    hints=dict((str(i), self.hint(now, i)) for i in self.cams) if live else {},
+                    members=self.members if live and now-self.at <= 300 else [],
+                    trail=list(self.trail) if live else [], error=self.error if live else None,
+                    rays=dict((str(i), r[1][:2]) for i, r in self.rays.items() if now-r[0] <= 300))
+
+
 # Aquarium only. Coordinates in panel pitches, relative to the glass.
 # Clients submit one locally confirmed candidate. No image or persistent ID.
 class Viewpoint(object):
     def __init__(self):
+        self.multi = MultiView(WATER)
         self.boxes = {}
         self.seen = {}
         self.owner = None
@@ -1007,11 +1213,13 @@ class Viewpoint(object):
         self.tick = 0
         self.eye = [3., 0., 0., 0.]
 
-    def update(self, now, panel, face, box=None):
+    def update(self, now, panel, face, box=None, stamp=None, aspect=None):
         if now < self.tick or now - self.tick > 3000:
             self.__init__()
         dt = min(150, now - self.tick)
         self.tick = now
+        if WATER["fusion"] == "multi":
+            self.multi.observe(now, panel, stamp, box, aspect)
         if face:
             self.seen[panel] = (now, face)
             self.boxes[panel] = box
@@ -1035,6 +1243,7 @@ class Viewpoint(object):
             self.challenger = None
         if self.owner in self.seen:
             self.last, target = self.seen[self.owner]
+            target = self.multi.target(now, self.owner, self.seen) or target
             if self.eye[3] < .01:
                 self.eye[:3] = target
             for i, dead in enumerate((.022, .018, .008)):
@@ -1048,7 +1257,8 @@ class Viewpoint(object):
         self.eye[3] += (strength-self.eye[3])*dt/((225. if strength else 530.)+dt)
         if not strength and self.eye[3] < .005:
             self.eye = [3., 0., 0., 0.]
-        return {"now": now, "eye": list(self.eye)}
+        return {"now": now, "eye": list(self.eye),
+                "hint": self.multi.hint(now, panel) if self.owner is not None else None}
 
 
 VIEW = Viewpoint()
@@ -1079,7 +1289,11 @@ def aquarium_debug():
         stats = dict((str(p), m) for p, (at, m) in METRICS.items()
                      if 0 <= now-at < 4000)
         boxes = dict((str(p), box) for p, box in VIEW.boxes.items() if str(p) in faces)
+        multi = VIEW.multi.debug(now) if tracking else None
+        if multi:
+            multi["used"] = VIEW.owner in VIEW.seen and VIEW.multi.target(now, VIEW.owner, VIEW.seen) is not None
         return dict(camera=camera, faces=faces, boxes=boxes, stats=stats,
+                    multi=multi,
                     owner=VIEW.owner if tracking and now-VIEW.last < 700 else None,
                     eye=list(VIEW.eye) if tracking else [3., 0., 0., 0.])
 
@@ -1098,7 +1312,7 @@ def handle_metrics(handler):
         if isinstance(data, dict) and "inputW" in data:
             limits.update(inputW=(1, 640), inputH=(1, 2560), sourceW=(1, 16384), sourceH=(1, 16384))
         if isinstance(data, dict) and "cropW" in data:
-            limits.update(cropW=(.01, 1), phase=(0, 4))
+            limits.update(cropW=(.01, 1), phase=(0, 5))
         if isinstance(data, dict) and "aspect" in data:
             limits["aspect"] = (.25, 4)
         if isinstance(data, dict) and ("hits" in data or "checks" in data):
@@ -1133,10 +1347,15 @@ def handle_view(handler):
         if not 0 < length <= 256:
             raise ValueError()
         data = json.loads(handler.rfile.read(length).decode("utf-8"))
-        if not isinstance(data, dict) or set(data) - {"panel", "face", "box"}:
+        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect"}:
             raise ValueError()
         panel, face = data["panel"], data["face"]
         box = data.get("box")
+        stamp, aspect = data.get("stamp"), data.get("aspect")
+        if stamp is not None or aspect is not None:
+            if (not box or type(stamp) not in int_types or not _is_number(aspect)
+                    or not .25 <= aspect <= 4):
+                raise ValueError()
         if box is not None and (face is None or not isinstance(box, list) or len(box) != 4
                                 or not all(_is_number(v) and 0 <= v <= hi for v, hi in
                                            zip(box, (1, 1, 1, 1.2)))):
@@ -1153,7 +1372,7 @@ def handle_view(handler):
         _send_json(handler, 400, {"error": "bad observation"})
         return
     with VIEW_LOCK:
-        snap = VIEW.update(int(time.time()*1000), panel, face, box)
+        snap = VIEW.update(int(time.time()*1000), panel, face, box, stamp, aspect)
     _send_json(handler, 200, snap)
 
 

@@ -9,6 +9,10 @@ class ZoomScan {
     this.vx=this.vy=0;
     this.span=1;
   }
+  guide(now,box){
+    this.guideAt=now;
+    this.guideBox=box;
+  }
   restore(r,boxes){
     return boxes.map(([x,y,w,h])=>[r.x+x*r.w,r.y+y*r.h,w*r.w,h*r.h]);
   }
@@ -50,6 +54,18 @@ class ZoomScan {
       const w=spanFor(pending.box);
       if(!this.target)this.span=w;
       return crop('LOCK',x,y,w,w);
+    }
+    // A remote prediction only points the crop. Never count it as a detection.
+    if(age>=260&&now-this.guideAt<280){
+      const [x,y,s]=this.guideBox;
+      if(x>=-s&&x<=1+s&&y>=top-s&&y<=top+band+s){
+        this.guided=(this.guided||0)+1;
+        if(this.guided%3!==0){
+          const w=Math.min(1,spanFor(this.guideBox)*1.2);
+          return crop('GUIDED',x,y,w,w);
+        }
+        return wide('SEARCH');
+      }
     }
     if(!this.target){
       // Overlap adjacent tiles. Cover both rows when using the full camera height.

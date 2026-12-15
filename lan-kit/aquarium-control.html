@@ -51,6 +51,26 @@
 <p>本体を上に向けたら＋、下に向けたら−。操作すると保存されます。黄色の破線は水平の目安です。</p>
 <p>カメラの向きは手で調整します。立つと顔が切れる場合は本体を少し上に向け、着席時と立位の両方で確認してください。</p>
 </fieldset>
+<canvas id="floor" width="900" height="580" aria-label="上から見た視野・視線と三角測量結果"></canvas>
+<output id="position"></output>
+<p>上が客席、下がiMac。水色は測量に使った視線、灰色はその他の視線、黄点は160ms先の予測、黄枠の台は予測探索中です。薄い扇形は選択した台の水平視野です。</p>
+<details id="calibration">
+<summary>カメラのキャリブレーション</summary>
+<label>全台共通の中心間隔 <input id="spacing" type="number" min="450" max="800" style="width:5em"> mm</label>
+<button id="saveSpacing">間隔を保存</button>
+<fieldset id="optics">
+<legend id="lensTitle">対象を1台選択</legend>
+<label>水平画角 ° <input id="fov" type="number" min="35" max="95" step=".1" style="width:5em"></label>
+<label>左右角 ° <input id="yaw" type="number" min="-25" max="25" step=".1" style="width:5em"></label>
+<label>高さ差 mm <input id="mountY" type="number" min="-200" max="200" style="width:5em"></label>
+<p>右向き・上側が＋。上下角を先に設定し、1人でカメラ正面の左右2か所に立ちます。各位置で顔の中心の横位置と距離を入力し、静止して記録してください。</p>
+<label>選択カメラの真下から右へ cm <input id="markX" type="number" min="-400" max="400" value="-60" style="width:5em"></label>
+<label>展示面から前へ cm <input id="markZ" type="number" min="50" max="500" value="200" style="width:5em"></label>
+<div class="grid pair"><button id="mark1">1点目を記録</button><button id="mark2">2点目で計算</button></div>
+<output id="estimate"></output>
+<button id="saveLens">選択した台の補正を保存</button>
+</fieldset>
+</details>
 <fieldset id="inputControls" style="margin:14px 0;border:1px solid #41607d;border-radius:10px">
 <legend>検出範囲とモデル入力</legend>
 <p id="inputSize"></p>
@@ -93,6 +113,7 @@ var waterFields = [
   ['density','クラゲの数（6面全体）',[['6匹',6],['12匹',12],['23匹',23]]],
   ['fish','小魚',[['なし',0],['2匹',2],['5匹',5]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
+  ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['単眼で比較','single']]],
   ['scan','カメラ探索（変更時は全台再読み込み）',[['固定範囲','fixed'],['自動ズーム','auto'],['自動ズーム＋HD','hd']]],
   ['detector','顔検出方式（変更時は全台再読み込み）',[['YuNet・標準','yunet'],['pico・予備','pico']]],
   ['gain','視差の強さ',[['弱',.5],['標準',1],['強',1.35]]]
@@ -134,7 +155,7 @@ function renderWater(){
   if(waterPanel.hidden)return;
   waterFields.forEach(function(field){
     var group=document.getElementById('water-'+field[0]);
-    group.hidden=['gain','detector','scan'].includes(field[0])&&state.content!=='aquarium-camera';
+    group.hidden=['gain','detector','scan','fusion'].includes(field[0])&&state.content!=='aquarium-camera';
     group.querySelectorAll('button').forEach(function(btn,i){
       btn.setAttribute('aria-pressed',String(settings[field[0]]===field[2][i][1]));
       btn.disabled=savingContent;
@@ -238,7 +259,7 @@ function stopPreview(){
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&diag.open)stopPreview()});
 function selectMount(id){
- mountPanel.value=String(id);sliding=false;reflectPitch();reflectInput();
+ mountPanel.value=String(id);sliding=false;reflectPitch();reflectInput();reflectLens();
 }
 mountPanel.onchange=()=>{
  chosen=Number(mountPanel.value)||0;
@@ -272,7 +293,7 @@ limitBtns.forEach((btn,i)=>btn.onclick=()=>sendWater({cmd:'aquarium.set',key:'he
 function configureDebug(active){
  diagnostics.hidden=!active;
  if(!active){diag.open=false;return}
- reflectPitch();reflectInput();
+ reflectPitch();reflectInput();reflectLens();
  const settings=state.aquarium;
  if(edgeSetting!==settings.bezel){
    edgeSetting=settings.bezel;
@@ -284,8 +305,98 @@ function configureDebug(active){
    btn.setAttribute('aria-pressed',String(settings.height6===limits[i]));
  });
 }
+const field=id=>document.getElementById(id);
+const lensInputs=['fov','yaw','mountY'].map(field);
+let lensKey='',spacingSaved,mark=null;
+function reflectLens(){
+ const s=state?.aquarium;
+ if(!s?.spacing)return;
+ if(spacingSaved!==s.spacing){field('spacing').value=spacingSaved=s.spacing}
+ field('optics').disabled=!chosen||savingContent;
+ field('saveSpacing').disabled=savingContent;
+ const values=s['lens'+chosen],key=[chosen,values,s['pitch'+chosen],s.scan].join();
+ if(lensKey===key)return;
+ lensKey=key;mark=null;
+ field('lensTitle').textContent=chosen?chosen+'台目の補正':'上の「対象」で1台を選択';
+ field('estimate').textContent='';
+ lensInputs.forEach((el,i)=>el.value=values?.[i]??'');
+}
+function validNumbers(inputs){
+ return inputs.every(el=>el.value!==''&&el.reportValidity());
+}
+field('saveSpacing').onclick=()=>{
+ if(validNumbers([field('spacing')]))sendWater({cmd:'aquarium.set',key:'spacing',value:+field('spacing').value});
+};
+field('saveLens').onclick=()=>{
+ if(chosen&&validNumbers(lensInputs))sendWater({cmd:'aquarium.set',key:'lens'+chosen,value:lensInputs.map(el=>+el.value)});
+};
+const rad=Math.PI/180;
+function markCamera(first){
+ const msg=field('estimate'),box=lastDiag?.boxes?.[chosen],aspect=lastDiag?.stats?.[chosen]?.aspect;
+ if(!box||!aspect){msg.textContent='この台の顔検出を待ってください';return}
+ const x=field('markX'),z=field('markZ');
+ if(!validNumbers([x,z]))return;
+ const point={angle:Math.atan2(+x.value,+z.value),u:box[0]-.5,v:(.5-box[1])/aspect,aspect};
+ if(first){
+   mark=point;msg.textContent='1点目を記録。別の位置に移動し、数値を変更してください。';
+   return;
+ }
+ if(!mark||mark.aspect!==aspect||Math.abs(mark.angle-point.angle)<15*rad){
+   msg.textContent='同じ解像度で左右に15°以上離れた2点を使ってください';return;
+ }
+ const b=state.aquarium['pitch'+chosen]*rad;
+ let best=Infinity,fit;
+ for(let i=350;i<=950;i++){
+   const f=.5/Math.tan(i*.05*rad);
+   const angle=m=>(m.angle-Math.atan2(m.u,f*Math.cos(b)-m.v*Math.sin(b)))/rad;
+   const a=angle(mark),c=angle(point),err=Math.abs(a-c);
+   if(err<best){best=err;fit=[i/10,(a+c)/2]}
+ }
+ if(best>1||Math.abs(fit[1])>25){msg.textContent='位置と検出枠を確認し、再計測してください';return}
+ field('fov').value=fit[0];field('yaw').value=fit[1].toFixed(1);
+ msg.textContent='推定画角 '+fit[0]+'°、左右角 '+fit[1].toFixed(1)+'°。確認して保存してください。';
+}
+field('mark1').onclick=()=>markCamera(true);
+field('mark2').onclick=()=>markCamera(false);
+function drawPlan(data){
+ const g=field('floor').getContext('2d'),s=state?.aquarium,m=data?.multi,out=field('position');
+ g.clearRect(0,0,900,580);
+ if(!s?.spacing||!data?.camera){out.textContent='視差カメラの接続待ち';return}
+ const X=x=>450+145*x,Z=z=>510-145*z;
+ const line=(x,z,u,v,color,width=2)=>{
+   g.beginPath();g.moveTo(X(x),Z(z));g.lineTo(X(u),Z(v));g.strokeStyle=color;g.lineWidth=width;g.stroke();
+ };
+ g.font='28px sans-serif';
+ for(let z=1;z<=3;z++){
+   line(-3,z,3,z,'#25425e');g.fillStyle='#9db7cc';g.fillText(z+'m',18,Z(z)-8);
+ }
+ for(let i=1;i<=6;i++){
+   const x=(i-3.5)*s.spacing*.001,[fov,yaw]=s['lens'+i],ray=m?.rays[i];
+   if(i===(chosen||data.owner||1)){
+     g.beginPath();g.moveTo(X(x),Z(0));
+     for(const a of [-.5,.5])g.lineTo(X(x+3.5*Math.tan((yaw+a*fov)*rad)),Z(3.5));
+     g.fillStyle='#5ebaff25';g.fill();
+   }
+   if(ray)line(x,0,x+3.5*ray[0],3.5,m.members.includes(i)?'#74f4da':'#8292a5',3);
+   g.fillStyle=m?.members.includes(i)?'#74f4da':'#a7bfd3';
+   g.fillRect(X(x)-31,509,62,8);g.fillText(i,X(x)-8,552);
+   if(data.stats[i]?.phase===5){g.strokeStyle='#ffc64e';g.strokeRect(X(x)-32,504,64,60)}
+ }
+ if(!m?.point){
+   out.textContent=!data.owner?'探索中':'単眼推定中　'+data.owner+'台目';return;
+ }
+ const [x,y,z]=m.point;
+ m.trail.slice(1).forEach((q,i)=>line(m.trail[i][0],m.trail[i][2],q[0],q[2],'#7cc8ff',4));
+ for(const [q,r,color] of [[m.point,13,'#74f4da'],[m.nextPoint,6,'#ffc64e']]){
+   g.beginPath();g.arc(X(q[0]),Z(q[2]),r,0,2*Math.PI);g.fillStyle=color;g.fill();
+ }
+ const confidence=m.members.length>=3&&m.error<.04?'高':m.members.length>=2?'中':'予測のみ';
+ out.textContent=(m.used?'三角測量　':'参考値　')+'X '+Math.round(x*100)+'　高さ差 '+Math.round(y*100)+'　距離 '+Math.round(z*100)+' cm　'+
+   '参加 '+(m.members.join('・')||'なし')+'　最大視線ずれ '+Math.round(m.error*1000)+' mm　信頼度 '+confidence;
+}
 function distance(size){return Math.round(8/(size*Math.tan(Math.PI/6)))}
 function showDebug(data){
+ drawPlan(data);
  ctx.clearRect(0,0,900,770);
  const {faces={},stats={},owner,eye,camera}=data||{};
  const p=chosen||owner||1,face=faces[p];
@@ -315,7 +426,7 @@ function showDebug(data){
  const pad=n=>m.camera==='yunet'?Math.ceil(n/32)*32:n;
  inputSize.textContent=m?.inputW?p+'台目　カメラ '+m.sourceW+'×'+m.sourceH+
    ' → 切出 '+m.inputW+'×'+m.inputH+' → モデル '+pad(m.inputW)+'×'+pad(m.inputH)+
-   (m.cropW?'　'+['FIXED','SEARCH','LOCK','TRACK','RECOVERY'][m.phase]+' ×'+(1/m.cropW).toFixed(2):'')+
+   (m.cropW?'　'+['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'][m.phase]+' ×'+(1/m.cropW).toFixed(2):'')+
    (box?'　顔幅 約'+Math.round(box[2]*m.inputW/(m.cropW||1))+'px':''):p+'台目　入力待ち';
  const tilt=state?.aquarium?.['pitch'+p]||0;
  const top=box?Math.round(100*(box[1]-box[3]/2)):null;
@@ -334,7 +445,15 @@ function showDebug(data){
  const line=percent=>cy+(percent/100-.5)*scale*h;
  ctx.fillStyle='#39b8ff28';ctx.fillRect(0,line(a),900,line(b)-line(a));
  ctx.fillStyle='#57cbff';for(const v of [a,b])ctx.fillRect(0,line(v)-2,900,4);
- const horizon=cy+scale*w*.5*Math.tan(tilt*Math.PI/180)/Math.tan(Math.PI/6);
+ const fov=state?.aquarium?.['lens'+p]?.[0]||60;
+ const horizon=cy+scale*w*.5*Math.tan(tilt*rad)/Math.tan(fov*rad/2);
+ const hint=data.multi?.hints?.[p];
+ if(hint&&!box){
+   const [u,v,size]=hint;
+   ctx.strokeStyle='#ffc64e';ctx.lineWidth=4;ctx.setLineDash([10,8]);
+   ctx.strokeRect(cx+(u-.5-size/2)*scale*w,cy+(v-.65*size)*scale*w,size*scale*w,1.3*size*scale*w);
+   ctx.setLineDash([]);
+ }
  ctx.strokeStyle='#ffcf87';ctx.setLineDash([15,10]);ctx.lineWidth=4;
  ctx.beginPath();ctx.moveTo(0,horizon);ctx.lineTo(900,horizon);ctx.stroke();ctx.setLineDash([]);
  if(box){
@@ -346,7 +465,7 @@ function showDebug(data){
  ctx.restore();
  const nearEdge=box&&Math.min(top,bottom)<6;
  text(box?'顔の余白　上 '+top+'%　下 '+bottom+'%'+(nearEdge?'　端に注意':''):
-      face?'画角データ待ち':'顔を画面に入れてください',24,744,nearEdge?'#ffcf87':green);
+      face?'画角データ待ち':hint?'黄破線枠は予測位置（画角外の場合あり）':'顔を画面に入れてください',24,744,nearEdge?'#ffcf87':green);
  output.textContent=!camera?'「視差あり」で追跡を開始':owner?
    '共有位置 '+eye[0].toFixed(2)+' 台分　追従率 '+Math.round(eye[3]*100)+'%':'顔の検出を待っています';
 }

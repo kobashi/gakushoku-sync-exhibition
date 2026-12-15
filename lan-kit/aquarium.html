@@ -979,10 +979,10 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=5';
+ tracker.src='head/view.js?v=6';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
- scanner.src='head/zoom.js?v=1';
+ scanner.src='head/zoom.js?v=2';
  scanner.onload=()=>document.head.appendChild(tracker);
  scanner.onerror=tracker.onerror;
  document.head.appendChild(scanner);

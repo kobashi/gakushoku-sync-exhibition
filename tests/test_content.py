@@ -270,6 +270,88 @@ class Selection(unittest.TestCase):
         with patch('time.time', return_value=1001):
             self.assertFalse(debug()['boxes'])
 
+    def test_multiview_geometry_and_lost_panel(self):
+        self.select('aquarium-camera')
+        command = self.server['ctl_command']
+        for k, v in [('spacing', 530), ('lens3', [62.5, 5, 30]), ('pitch3', 9)]:
+            command(dict(cmd='aquarium.set', key=k, value=v))
+        self.start()
+        settings = self.server['ctl_snapshot']()['aquarium']
+        self.assertEqual(settings['lens3'], [62.5, 5, 30])
+        cams = self.server['MultiView'](settings).cams
+        point = [.12, .23, 2.1]
+        def send(i, stamp=None):
+            data = dict(panel=i, face=None)
+            if stamp:
+                u, v, width = cams[i].project(point)
+                data.update(face=[0, 0, width], aspect=1.77778, stamp=stamp,
+                            box=[u, .5+v*1.77778, width, width*2])
+            req = Request('/aquarium-view', data)
+            self.server['handle_post'](req)
+            self.assertEqual(req.code, 200)
+            return json.loads(req.wfile.getvalue())
+        with patch('time.time', return_value=1000):
+            self.assertIsNone(send(3, 999950)['hint'])
+            send(4, 999950)
+            send(5, 999950)
+            info = self.server['aquarium_debug']()['multi']
+            self.assertEqual(info['members'], [3, 4, 5])
+            for a, b in zip(info['point'], point):
+                self.assertAlmostEqual(a, b)
+            for a, b in zip(send(2)['hint'], cams[2].project(point)):
+                self.assertAlmostEqual(a, b)
+        with patch('time.time', return_value=1000.6):
+            self.assertIsNone(send(2)['hint'])
+        self.server['ctl_command'](dict(cmd='aquarium.set', key='fusion', value='single'))
+        with patch('time.time', return_value=1001):
+            send(3, 1001000)
+            self.assertIsNone(send(4, 1001000)['hint'])
+
+    def test_multiview_outliers_time_and_prediction(self):
+        model = self.server['MultiView'](self.server['_water_defaults']())
+        def add(i, t, x, y=0, age=0):
+            u, v, width = model.cams[i].project([x, y, 2.])
+            model.observe(t, i, t-age, [u, .5+v, width, .15], 1.)
+        add(3, 1000, 0, age=200)
+        add(4, 1000, 0)
+        self.assertIsNone(model.hint(1000, 2))
+        add(2, 1000, 0, .6)
+        self.assertIsNone(model.hint(1000, 2))
+        for n in range(10):
+            t = 1200+n*125
+            for i in (3, 4, 5):
+                add(i, t, n*.04)
+        self.assertEqual(model.members, [3, 4, 5])
+        self.assertGreater(model.predict(t+160)[0], model.predict(t)[0])
+        self.assertAlmostEqual(model.predict(t)[2], 2., delta=.15)
+        self.assertIsNone(model.target(t+350, 3, {}))
+        self.assertIsNone(model.hint(t+501, 5))
+
+    def test_six_views_and_fallback(self):
+        model = self.server['MultiView'](self.server['_water_defaults']())
+        for i in range(1, 7):
+            u, v, width = model.cams[i].project([0., .15, 3.])
+            model.observe(1000, i, 990, [u, .5+v, width, .08], 1.)
+        self.assertEqual(model.members, list(range(1, 7)))
+        eye = model.target(1000, 3, {})
+        self.assertAlmostEqual(eye[0], 3.)
+        self.assertAlmostEqual(eye[1], -.15/.528)
+        self.assertAlmostEqual(eye[2], .138564/3.)
+        model.observe(1900, 1, None, None, None)
+        self.assertIsNone(model.target(1900, 3, {}))
+        self.assertFalse(model.trail)
+
+    def test_multiview_limits(self):
+        self.select('aquarium-camera')
+        for key, value in [('lens3',[34,0,0]), ('lens1',[60,True,0]),
+                           ('lens8',[60,0,0]), ('spacing',0), ('fusion','bad')]:
+            with self.assertRaises(ValueError):
+                self.server['ctl_command'](dict(cmd='aquarium.set', key=key, value=value))
+        for v in [dict(stamp=True, aspect=1), dict(stamp=1, aspect=0), dict(aspect=1)]:
+            req = Request('/aquarium-view', dict(v, panel=3, face=[0,0,.1], box=[.5,.5,.1,.1]))
+            self.server['handle_post'](req)
+            self.assertEqual(req.code, 400)
+
     def test_scan_mode_persistence(self):
         self.select('aquarium-camera')
         def mode():

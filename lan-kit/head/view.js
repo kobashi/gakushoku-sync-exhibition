@@ -11,8 +11,8 @@
   let previous=[],lock=null,observed=0,stamp=-1,sent=0,stopped=false;
   const requested=programme?water.detector:q.get('detector');
   const hd=water.scan==='hd',auto=hd||water.scan==='auto';
-  let scan=new ZoomScan(),config='';
-  const phases=['FIXED','SEARCH','LOCK','TRACK','RECOVERY'];
+  let scan=new ZoomScan(),config='',captured=0,measured=0;
+  const phases=['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'];
   const buffer=[],results=[];
   let preview=false,expiry,clearFrame,region=null;
   const overlay=document.createElement('aside'),image=document.createElement('canvas');
@@ -101,7 +101,7 @@
     const best=old&&old[2]*1.12>=stable[0][2]?old:stable[0];
     // Small width errors at 2 m amplify lateral jitter in the shared pose.
     const size=best===old ? .6*lock[2]+.4*best[2]:best[2];
-    lock=[best[0],best[1],size,best[3]];observed=now;
+    lock=[best[0],best[1],size,best[3]];observed=now;measured=captured;
     return lock;
   }
   function observation(){
@@ -182,6 +182,7 @@
     const rgba=ctx.getImageData(0,0,w,h).data;
     ctx.clearRect(0,0,w,h);
     busy=true;sent=performance.now();
+    captured=rtt===null?0:Math.round(Date.now()+offset);
     worker.postMessage({rgba,w,h,preview},[rgba.buffer]);
   }
   async function poll(){
@@ -190,11 +191,17 @@
     try{
       const face=observation();
       // Raw frame geometry is independent of pitch compensation and zoom.
-      const box=face&&cameraDebug&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>+v.toFixed(4)):undefined;
+      const multi=water.fusion==='multi';
+      const box=face&&(cameraDebug||multi)&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>+v.toFixed(4)):undefined;
       const res=await fetch('/aquarium-view',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({panel,face,box}),signal:AbortSignal.timeout(500)});
+        body:JSON.stringify({panel,face,box,...(box&&multi&&measured?
+          {stamp:measured,aspect:+(video.videoWidth/video.videoHeight).toFixed(5)}:{})}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
-      const {now,eye}=await res.json();
+      const {now,eye,hint}=await res.json();
+      if(auto&&multi&&hint&&video.videoWidth&&performance.now()-begin<220){
+        const [u,v,size]=hint,aspect=video.videoWidth/video.videoHeight;
+        scan.guide(performance.now(),[sign<0?1-u:u,.5+v*aspect,size,1.3*size*aspect]);
+      }else scan.guideAt=undefined;
       if(!Array.isArray(eye)||eye.length!==4||!eye.every(Number.isFinite))throw Error('eye');
       buffer.push({now,eye,received:performance.now()});
       if(buffer.length>5)buffer.shift();
