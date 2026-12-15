@@ -4896,7 +4896,7 @@ function makeInteractive(env) {
   // この台のマイク入力・AudioContext・analyser が止まっているのかを
   // リモコンから切り分けられるようにする。音声そのものは送らない。
   function micDiagnostics() {
-    var trackState = 'none', trackMuted = '-';
+    var trackState = 'none', trackMuted = '-', procState = '';
     try {
       var tracks = (sensor.stream && sensor.stream.getAudioTracks)
         ? sensor.stream.getAudioTracks() : [];
@@ -4904,6 +4904,18 @@ function makeInteractive(env) {
       if (track) {
         trackState = track.readyState || 'unknown';
         trackMuted = track.muted ? 'muted' : 'unmuted';
+        // 自動ゲイン・ノイズ抑制・エコーキャンセルが実際に切れているか
+        // 実機で確認できるよう、トラックの実設定を載せる
+        if (track.getSettings) {
+          var st = track.getSettings() || {}, parts = [];
+          if (typeof st.autoGainControl === 'boolean')
+            parts.push('agc:' + (st.autoGainControl ? 'on' : 'off'));
+          if (typeof st.noiseSuppression === 'boolean')
+            parts.push('ns:' + (st.noiseSuppression ? 'on' : 'off'));
+          if (typeof st.echoCancellation === 'boolean')
+            parts.push('ec:' + (st.echoCancellation ? 'on' : 'off'));
+          if (parts.length) procState = ' ' + parts.join(' ');
+        }
       }
     } catch (e) { trackState = 'error'; }
     var ctxState = 'none';
@@ -4918,7 +4930,8 @@ function makeInteractive(env) {
       micLevel: Math.round(sensor.level * 1000) / 1000,
       clapCount: sensor.clapSeq,
       micStatus: sensorState + ' track:' + trackState + '/' + trackMuted +
-        ' ctx:' + ctxState + ' analyser:' + (sensor.analyser ? 'on' : 'off')
+        ' ctx:' + ctxState + ' analyser:' + (sensor.analyser ? 'on' : 'off') +
+        procState
     };
   }
   if (typeof window !== 'undefined') window.__micDiagnostics = micDiagnostics;
@@ -4951,7 +4964,25 @@ function makeInteractive(env) {
     var md = (typeof navigator !== 'undefined') ? navigator.mediaDevices : null;
     if (!md || !md.getUserMedia) { sensor.live = true; sensor.demo = true; return; }
     sensor.starting = true;
-    md.getUserMedia({ video: true, audio: true }).then(function (stream) {
+    // マイクは素の入力にする。Chrome 既定の自動ゲイン調整・
+    // ノイズ抑制・エコーキャンセルは、その台が聞いてきた音に応じて
+    // 効き方が変わるため、OS の入力ゲインを全台同じにしても
+    // 台間の感度差になる。全部切って台間で条件を揃える。
+    // 制約が拒否された環境では従来どおり audio:true で再試行する。
+    var rawAudio = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false
+    };
+    md.getUserMedia({ video: true, audio: rawAudio }).then(onSensorStream,
+      function () {
+        md.getUserMedia({ video: true, audio: true }).then(onSensorStream,
+          function () {
+            sensor.starting = false;
+            sensor.live = true; sensor.demo = true;   // 権限なし等 → 自動演出で成立させる
+          });
+      });
+    function onSensorStream(stream) {
       sensor.starting = false;
       sensor.stream = stream;
       sensor.live = true; sensor.demo = false;
@@ -4981,10 +5012,7 @@ function makeInteractive(env) {
         }
       } catch (e) { sensor.analyser = null; }
       sensor.tickTimer = setInterval(sensorTick, 66);
-    }).catch(function () {
-      sensor.starting = false;
-      sensor.live = true; sensor.demo = true;   // 権限なし等 → 自動演出で成立させる
-    });
+    }
   }
 
   function sensorStop() {
@@ -6584,7 +6612,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.4.4';
+  var PAGE_VERSION = '3.4.5';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
