@@ -270,6 +270,18 @@ class Selection(unittest.TestCase):
         with patch('time.time', return_value=1001):
             self.assertFalse(debug()['boxes'])
 
+    def test_scan_mode_persistence(self):
+        self.select('aquarium-camera')
+        def mode():
+            return self.server['ctl_snapshot']()['aquarium']['scan']
+        self.assertEqual(mode(), 'fixed')
+        for choice in ('auto', 'hd', 'fixed'):
+            self.server['ctl_command'](dict(cmd='aquarium.set', key='scan', value=choice))
+            self.start()
+            self.assertEqual(mode(), choice)
+        with self.assertRaises(ValueError):
+            self.server['ctl_command'](dict(cmd='aquarium.set', key='scan', value='bad'))
+
     def test_roi_persistence_and_input_limits(self):
         self.select('aquarium-camera')
         command = self.server['ctl_command']

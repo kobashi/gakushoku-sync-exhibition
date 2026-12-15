@@ -634,6 +634,7 @@ WATER_OPTIONS = {
     "gain": (1, .5, 1.35),
     "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
     "height6": (0, 810, 540),
+    "scan": ("fixed", "auto", "hd"),
     "detector": ("yunet", "pico"),
 }
 
@@ -714,7 +715,7 @@ def _content_ready(name):
         return False
     files = [CONTENT_PAGES[name]]
     if name == "aquarium-camera":
-        files += ["head/view.js", "head/detect.js", "head/pico.js", "head/facefinder"]
+        files += ["head/zoom.js", "head/view.js", "head/detect.js", "head/pico.js", "head/facefinder"]
     return all(os.path.isfile(os.path.join(HERE, f)) for f in files)
 
 
@@ -1086,7 +1087,7 @@ def aquarium_debug():
 def handle_metrics(handler):
     try:
         length = int(handler.headers.get("Content-Length") or 0)
-        if not 0 < length <= 384:
+        if not 0 < length <= 512:
             raise ValueError()
         data = json.loads(handler.rfile.read(length).decode("utf-8"))
         limits = {"panel": (1, 6), "fps": (0, 120), "worst": (0, 60000),
@@ -1096,6 +1097,8 @@ def handle_metrics(handler):
         # Older diagnostics clients omit the rolling detector counts.
         if isinstance(data, dict) and "inputW" in data:
             limits.update(inputW=(1, 640), inputH=(1, 2560), sourceW=(1, 16384), sourceH=(1, 16384))
+        if isinstance(data, dict) and "cropW" in data:
+            limits.update(cropW=(.01, 1), phase=(0, 4))
         if isinstance(data, dict) and "aspect" in data:
             limits["aspect"] = (.25, 4)
         if isinstance(data, dict) and ("hits" in data or "checks" in data):

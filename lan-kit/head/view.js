@@ -10,6 +10,9 @@
   let camera='starting',link=false,worker,stream,busy=false,ready=false;
   let previous=[],lock=null,observed=0,stamp=-1,sent=0,stopped=false;
   const requested=programme?water.detector:q.get('detector');
+  const hd=water.scan==='hd',auto=hd||water.scan==='auto';
+  let scan=new ZoomScan(),config='';
+  const phases=['FIXED','SEARCH','LOCK','TRACK','RECOVERY'];
   const buffer=[],results=[];
   let preview=false,expiry,clearFrame,region=null;
   const overlay=document.createElement('aside'),image=document.createElement('canvas');
@@ -17,17 +20,38 @@
   overlay.id='modelPreview';
   overlay.style.cssText='position:fixed;z-index:10;top:4vh;right:3vw;padding:16px;background:#081a2b;color:#b6fbed;border:2px solid #70dfca;border-radius:12px;font:16px/1.6 monospace;max-width:88vw;cursor:crosshair';
   image.style.cssText='display:block;width:auto;height:auto;max-width:84vw;max-height:64vh;image-rendering:pixelated;margin:8px 0';
-  overlay.append(status,image,pixel);
+  const original=document.createElement('canvas'),guide=original.getContext('2d');
+  const info=document.createElement('div'),pair=document.createElement('div');
+  pair.style.cssText='display:flex;align-items:center;gap:12px';
+  original.style.cssText='display:block;width:auto;height:auto;max-width:36vw;max-height:57vh';
+  image.style.maxWidth='44vw';
+  pair.append(image,original);
+  overlay.append(status,pair,pixel,info);
+  function drawCrop(W,H){
+    const w=384,h=Math.round(w*H/W);
+    if(original.width!==w||original.height!==h){original.width=w;original.height=h}
+    guide.drawImage(video,0,0,w,h);
+    const r=region;
+    guide.lineWidth=3;guide.strokeStyle='#42ffe4';
+    guide.strokeRect(r.x*w+1,r.y*h+1,r.w*w-2,r.h*h-2);
+    if(r.dx!==undefined&&scan.target){
+      const [x,y]=scan.target;
+      guide.strokeStyle='#ffcc52';guide.beginPath();guide.moveTo(x*w,y*h);
+      guide.lineTo((x+r.dx)*w,(y+r.dy)*h);guide.stroke();
+      guide.fillStyle='#ffcc52';guide.beginPath();
+      guide.arc((x+r.dx)*w,(y+r.dy)*h,4,0,Math.PI*2);guide.fill();
+    }
+  }
   const pixels=image.getContext('2d',{willReadFrequently:true});
   let pointer=null;
   function clearPreview(){
     clearTimeout(clearFrame);
-    image.width=0;overlay.remove();
+    image.width=original.width=0;overlay.remove();
   }
   window.setInputPreview=enabled=>{
     clearTimeout(expiry);
     preview=enabled&&!stopped;
-    if(!preview){clearPreview();return}
+    if(!preview){if(image.width||original.width)clearPreview();return}
     expiry=setTimeout(()=>window.setInputPreview(false),3200);
   };
   function inspectPixel(){
@@ -44,11 +68,14 @@
   };
   image.onpointerleave=()=>{pointer=null};
   function displayInput({rgba,W,H,channels}){
-    if(!preview||document.hidden)return;
+    if(!preview||document.hidden||!original.width)return;
     if(image.width!==W||image.height!==H){image.width=W;image.height=H}
     pixels.putImageData(new ImageData(rgba,W,H),0,0);
     const shape=channels===3?'YuNet　float32 [1,3,'+H+','+W+']':'pico　uint8 ['+H+','+W+']';
     status.textContent=shape+'　入力 '+sample.width+'×'+sample.height+'　下余白 '+(H-sample.height)+'px';
+    info.textContent=region.state+' ×'+(1/region.w).toFixed(2)+'　原画 '+video.videoWidth+'×'+video.videoHeight+
+      (lock&&performance.now()-observed<400?'　顔幅 約'+Math.round(lock[2]*sample.width/region.w)+'px':'')+
+      '　前回 '+detect+'ms　過去5秒の候補 '+results.filter(r=>r.hit).length+'/'+results.length;
     if(!overlay.isConnected)document.body.appendChild(overlay);
     inspectPixel();
     clearTimeout(clearFrame);clearFrame=setTimeout(clearPreview,1300);
@@ -75,6 +102,7 @@
     // Small width errors at 2 m amplify lateral jitter in the shared pose.
     const size=best===old ? .6*lock[2]+.4*best[2]:best[2];
     lock=[best[0],best[1],size,best[3]];observed=now;
+    return lock;
   }
   function observation(){
     if(!lock||performance.now()-observed>260)return null;
@@ -93,7 +121,7 @@
             Math.min(1,Math.max(.04,s*calibration))].map(v=>+v.toFixed(4));
   }
   function closeCamera(){
-    window.setInputPreview(false);region=null;
+    window.setInputPreview(false);region=null;config='';
     results.length=0;detect=0;
     ready=busy=false;previous=[];lock=null;
     worker?.terminate();stream?.getTracks().forEach(t=>t.stop());
@@ -104,7 +132,7 @@
     try{
       stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
         // Prefer full native frames to a browser-cropped wide frame.
-        width:{ideal:640},height:{ideal:480},resizeMode:{ideal:'none'},frameRate:{ideal:10,max:15}}});
+        width:{ideal:hd?1280:640},height:{ideal:hd?720:480},resizeMode:{ideal:'none'},frameRate:{ideal:10,max:15}}});
       if(stopped){closeCamera();return}
       video.srcObject=stream;await video.play();
       worker=new Worker('head/detect.js?v=4'+(requested==='pico'?'&engine=pico':''));
@@ -123,7 +151,9 @@
         trimResults(now);
         results.push({at:now,hit:detect<350&&data.length>0});
         // Return to full camera coordinates before matching or correcting pitch.
-        if(detect<350)confirm(data.map(([x,y,s,h])=>[x,region.top+region.fraction*y,s,h*region.fraction]));
+        const boxes=detect<350?scan.restore(region,data):[];
+        const confirmed=confirm(boxes);
+        if(auto)scan.update(now,boxes,confirmed);
       };
       stream.getVideoTracks()[0].onended=()=>{
         camera='disconnected';closeCamera();
@@ -139,12 +169,16 @@
     stamp=video.currentTime;
     const [start,end,width]=water['roi'+panel]||[0,100,384];
     const W=video.videoWidth,H=video.videoHeight,top=start/100,fraction=(end-start)/100;
-    const w=Math.min(width,W),h=Math.max(1,Math.round(H*fraction*w/W));
-    if(!region||top!==region.top||fraction!==region.fraction||sample.width!==w||sample.height!==h){
-      region={top,fraction};sample.width=w;sample.height=h;
+    const w=Math.min(width,W),key=[W,H,start,end,w].join();
+    if(config!==key){
+      config=key;scan=new ZoomScan();
       previous=[];lock=null;results.length=0;
     }
-    ctx.drawImage(video,0,H*top,W,H*fraction,0,0,w,h);
+    region=scan.next(performance.now(),W,top,fraction,w,auto);
+    const r=region,h=Math.max(1,Math.round(H*r.h*w/(W*r.w)));
+    if(sample.width!==w||sample.height!==h){sample.width=w;sample.height=h}
+    ctx.drawImage(video,W*r.x,H*r.y,W*r.w,H*r.h,0,0,w,h);
+    if(preview&&!document.hidden)drawCrop(W,H);
     const rgba=ctx.getImageData(0,0,w,h).data;
     ctx.clearRect(0,0,w,h);
     busy=true;sent=performance.now();
@@ -192,7 +226,8 @@
   window.cameraMetrics=()=>{
     trimResults(performance.now());
     return {camera,link:Number(link),aspect:video.videoHeight?+(video.videoWidth/video.videoHeight).toFixed(5):undefined,
-      ...(region&&video.videoHeight?{sourceW:video.videoWidth,sourceH:video.videoHeight,inputW:sample.width,inputH:sample.height}:{}),
+      ...(region&&video.videoHeight?{sourceW:video.videoWidth,sourceH:video.videoHeight,inputW:sample.width,inputH:sample.height,
+        phase:phases.indexOf(region.state),cropW:+region.w.toFixed(5)}:{}),
       detect:Math.min(detect,60000),
       hits:results.filter(r=>r.hit).length,checks:results.length};
   };

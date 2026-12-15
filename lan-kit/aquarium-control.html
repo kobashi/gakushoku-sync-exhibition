@@ -55,14 +55,14 @@
 <legend>検出範囲とモデル入力</legend>
 <p id="inputSize"></p>
 <button id="previewInput" style="width:100%;margin-top:8px">iMacに入力画像を表示</button>
-<p>上の「対象」で1台を選択してください。画像はそのiMac上で周囲の人にも見えます。60秒後に自動停止します。リモコンには送信されません。</p>
+<p>上の「対象」で1台を選択してください。原画と入力画像はそのiMac上で周囲の人にも見えます。60秒後に自動停止します。リモコンには送信されません。</p>
 <div class="grid"><button id="entire">全体</button><button id="upper">上半分</button><button id="central">中央半分</button></div>
 <label style="display:block">上端 <span id="topPct"></span><input id="roiTop" type="range" min="0" max="75" style="width:100%;padding:0;height:24px"></label>
 <label style="display:block">下端 <span id="bottomPct"></span><input id="roiBottom" type="range" min="25" max="100" style="width:100%;padding:0;height:24px"></label>
 <label>処理幅 <select id="roiWidth"><option>384</option><option>512</option><option>640</option></select> px</label>
 <p id="roiNote"></p>
 <button id="applyROI" style="width:100%;margin-top:8px">範囲を適用</button>
-<p>青い帯が検出範囲です。上下に顔全体が収まる余白を確保してください。入力幅はカメラの実効幅が上限です。</p>
+<p>青い帯が検出範囲です。上下に顔全体が収まる余白を確保してください。自動ズームは処理幅384pxを推奨。カメラの実効幅と処理幅が同じ場合、ズームは等倍です。</p>
 </fieldset>
 <div id="stations"></div>
 <p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
@@ -93,6 +93,7 @@ var waterFields = [
   ['density','クラゲの数（6面全体）',[['6匹',6],['12匹',12],['23匹',23]]],
   ['fish','小魚',[['なし',0],['2匹',2],['5匹',5]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
+  ['scan','カメラ探索（変更時は全台再読み込み）',[['固定範囲','fixed'],['自動ズーム','auto'],['自動ズーム＋HD','hd']]],
   ['detector','顔検出方式（変更時は全台再読み込み）',[['YuNet・標準','yunet'],['pico・予備','pico']]],
   ['gain','視差の強さ',[['弱',.5],['標準',1],['強',1.35]]]
 ];
@@ -133,7 +134,7 @@ function renderWater(){
   if(waterPanel.hidden)return;
   waterFields.forEach(function(field){
     var group=document.getElementById('water-'+field[0]);
-    group.hidden=['gain','detector'].includes(field[0])&&state.content!=='aquarium-camera';
+    group.hidden=['gain','detector','scan'].includes(field[0])&&state.content!=='aquarium-camera';
     group.querySelectorAll('button').forEach(function(btn,i){
       btn.setAttribute('aria-pressed',String(settings[field[0]]===field[2][i][1]));
       btn.disabled=savingContent;
@@ -314,7 +315,8 @@ function showDebug(data){
  const pad=n=>m.camera==='yunet'?Math.ceil(n/32)*32:n;
  inputSize.textContent=m?.inputW?p+'台目　カメラ '+m.sourceW+'×'+m.sourceH+
    ' → 切出 '+m.inputW+'×'+m.inputH+' → モデル '+pad(m.inputW)+'×'+pad(m.inputH)+
-   (box?'　顔幅 約'+Math.round(box[2]*m.inputW)+'px':''):p+'台目　入力待ち';
+   (m.cropW?'　'+['FIXED','SEARCH','LOCK','TRACK','RECOVERY'][m.phase]+' ×'+(1/m.cropW).toFixed(2):'')+
+   (box?'　顔幅 約'+Math.round(box[2]*m.inputW/(m.cropW||1))+'px':''):p+'台目　入力待ち';
  const tilt=state?.aquarium?.['pitch'+p]||0;
  const top=box?Math.round(100*(box[1]-box[3]/2)):null;
  const bottom=box?Math.round(100*(1-box[1]-box[3]/2)):null;
