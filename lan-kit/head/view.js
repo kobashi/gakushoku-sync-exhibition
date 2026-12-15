@@ -6,6 +6,7 @@
   const sample=document.createElement('canvas'),ctx=sample.getContext('2d',{willReadFrequently:true});
   const video=document.createElement('video');
   video.muted=true; video.playsInline=true;
+  let detect=0;
   let camera='starting',link=false,worker,stream,busy=false,ready=false;
   let previous=[],lock=null,observed=0,stamp=-1,sent=0,stopped=false;
   const buffer=[];
@@ -26,9 +27,10 @@
   function observation(){
     if(!lock||performance.now()-observed>190)return null;
     const [x,y,s]=lock;
-    // Reference face width / panel pitch ~ 16 cm / 52 cm.
+    // Convert face widths to pitches using the actual hidden screen gap.
+    const ratio=.16/(.476*step/(1920/1080));
     const clamp=(v,max)=>Math.max(-max,Math.min(max,v));
-    return [clamp(sign*(x-.5)*.31/s,2),clamp((y-.5)*.31*sample.height/sample.width/s,1),
+    return [clamp(sign*(x-.5)*ratio/s,2),clamp((y-.5)*ratio*sample.height/sample.width/s,1),
             Math.min(1,Math.max(.04,s*calibration))].map(v=>+v.toFixed(4));
   }
   function closeCamera(){
@@ -37,7 +39,7 @@
     video.srcObject=null;sample.width=0;
   }
   async function openCamera(){
-    if(!navigator.mediaDevices?.getUserMedia){camera='insecure / unavailable';return}
+    if(!navigator.mediaDevices?.getUserMedia){camera=isSecureContext?'unavailable':'insecure';return}
     try{
       stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
         width:{ideal:320},height:{ideal:180},frameRate:{ideal:10,max:15}}});
@@ -45,19 +47,21 @@
       video.srcObject=stream;await video.play();
       sample.width=256;sample.height=Math.round(256*video.videoHeight/video.videoWidth);
       worker=new Worker('head/detect.js');
-      const failure=()=>{camera='detector unavailable';closeCamera()};
+      const failure=()=>{camera='detector';closeCamera()};
       worker.onerror=failure;
       worker.onmessage=({data})=>{
         if(data==='error')return failure();
         if(data==='ready'){ready=true;camera='ready';return}
         busy=false;
-        if(performance.now()-sent<350)confirm(data);
+        detect=Math.round(performance.now()-sent);
+        if(detect<350)confirm(data);
       };
       stream.getVideoTracks()[0].onended=()=>{
         camera='disconnected';closeCamera();
         setTimeout(()=>{if(!stopped)openCamera()},4000);
       };
-    }catch(e){camera=e.name;closeCamera()}
+    }catch(e){camera=({NotAllowedError:'denied',NotReadableError:'busy',NotFoundError:'missing'})[e.name]||'error';
+      closeCamera()}
   }
   function capture(){
     if(!ready||busy||video.readyState<2||video.currentTime===stamp)return;
@@ -105,6 +109,7 @@
     }
     return eye;
   };
+  window.cameraMetrics=()=>({camera,link:Number(link),detect:Math.min(detect,60000)});
   window.aquariumStatus=()=> '  cam '+camera+' '+(observation()?'face':'—')+
     '  '+(link?'LAN':'offline')+'  view '+Math.round(eye[3]*100)+'%';
   const timer=setInterval(capture,125);

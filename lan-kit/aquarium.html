@@ -19,7 +19,17 @@ const initialWater=document.documentElement.dataset.water;
 let water=initialWater?JSON.parse(initialWater):{scene:'blue',speed:1,offset:0,glow:1,density:23,fish:5,snails:3,gain:1,waveAt:0};
 const palettes={blue:[1,1,1],lagoon:[.72,1.42,.89],night:[1.8,.43,.72]};
 const programme=document.documentElement.dataset.content;
-const interaction=programme?(programme==='aquarium-camera'?'1':'0'):q.get('interactive');
+// Repeatable standalone comparison. Never affect a live kiosk or open its camera.
+const bench=!programme && !overview && q.get('bench')==='1';
+const interaction=bench?'0':programme?(programme==='aquarium-camera'?'1':'0'):q.get('interactive');
+// Legacy boot URLs carry 80. Use the measured pitch for integrated playback;
+// preserve explicit calibration on the preview page and nonstandard URLs.
+function bezelPixels(settings){
+  const url=Math.min(160,Math.max(0,Number(q.get('bezel')??105)||0));
+  if(programme && settings.bezel>=0)return settings.bezel;
+  return programme && url===80 ? 105 : url;
+}
+const bezel=bezelPixels(water);
 // Keep the return path to Christmas alive even on a panel without WebGL.
 if(programme){
   let lastReport=0;
@@ -28,7 +38,14 @@ if(programme){
       const res=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout(3000)});
       const state=await res.json();
       if(state.content&&state.content!==programme){location.reload();return}
-      if(state.aquarium)water=state.aquarium;
+      if(state.aquarium){
+        // Rebuild the static reef meshes when panel pitch changes.
+        if(bezelPixels(state.aquarium)!==bezel){location.reload();return}
+        const resize6=panel===6&&water.height6!==state.aquarium.height6;
+        water=state.aquarium;
+        if(resize6)resize();
+      }
+      if(panel&&gl&&state.aquariumDebug)reportMetrics();
       if(panel&&Date.now()-lastReport>10000){
         lastReport=Date.now();
         const failed=!renderedAt || Date.now()-renderedAt>15000;
@@ -53,14 +70,14 @@ let seed=891;
 function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
 let left,width,span,step;
 function resize(){
-  const gap=2*Math.min(160,Math.max(0,Number(q.get('bezel')??80)||0));
+  const gap=2*bezel;
   step=(1920+gap)/1080;
   span=5*step+1920/1080;
   width=overview?span:1920/1080;
   left=overview?0:(panel-1)*step;
   // Decouple the drawing buffer from the kiosk's physical display area.
   const cssW=innerWidth,cssH=overview?Math.min(innerHeight,cssW/span):innerHeight;
-  const maxH=low?540:q.get('quality')==='medium'?810:1080;
+  const maxH=Math.min(low?540:q.get('quality')==='medium'?810:1080, panel===6&&water.height6||1080);
   const scale=Math.min(devicePixelRatio||1,maxH/cssH,(overview?4096:maxH*16/9)/cssW);
   canvas.width=Math.max(1,Math.round(cssW*scale));
   canvas.height=Math.max(1,Math.round(cssH*scale));
@@ -852,8 +869,8 @@ addEventListener('keydown',e=>{
    q.set('panel',e.key);location.search=q.toString();
  }
 });
-const fixed=q.has('at')?Number(q.get('at')):null;
-if(location.protocol!=='file:'&&fixed===null)sync();
+const fixed=!bench&&q.has('at')?Number(q.get('at')):null;
+if(!bench&&location.protocol!=='file:'&&fixed===null)sync();
 // Offline rehearsal. 'D' switches to pointer control without starting a camera.
 if(interaction==='demo'){
  document.body.style.cursor='crosshair';
@@ -874,17 +891,59 @@ if(interaction==='demo'){
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
  tracker.src='head/view.js';
- tracker.onerror=()=>{window.aquariumStatus=()=>'  tracker unavailable'};
+ tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  document.head.appendChild(tracker);
 }
 let last=-1,frames=0,start=performance.now();
+let previousFrame=0,worst=0,fps=0,peak=0,renderer=null;
+function detectRenderer(){
+ if(renderer===null){
+   const ext=gl.getExtension('WEBGL_debug_renderer_info');
+   const name=ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)||'':'';
+   renderer=!name?-1:/SwiftShader|llvmpipe|software/i.test(name)?1:
+     /GT 640M/i.test(name)?640:/GT 650M/i.test(name)?650:0;
+ }
+ return renderer;
+}
+function reportMetrics(){
+ detectRenderer();
+ const data={panel,fps,worst:Math.min(60000,peak),bezel,renderer,
+   width:canvas.width,height:canvas.height,rtt:rtt===null?-1:Math.round(rtt),
+   camera:interaction==='1'?'starting':'off',link:0,detect:0,...window.cameraMetrics?.()};
+ fetch('/aquarium-debug',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify(data),signal:AbortSignal.timeout(900)}).catch(()=>{});
+}
+let benchStart=null;
+const samples=[];
+function benchmark(ms){
+ const elapsed=ms-benchStart;
+ if(elapsed>=3000&&previousFrame>=benchStart+3000)samples.push(ms-previousFrame);
+ const done=elapsed>=33000;
+ if(done||ms-start>=1000||!previousFrame){
+   const gpu=detectRenderer();
+   const label=gpu===1?'ソフト描画':gpu>1?'GT '+gpu+'M':'GPU は chrome://gpu で確認';
+   const sorted=samples.slice().sort((a,b)=>a-b);
+   const rate=sorted.length*1000/(sorted.reduce((a,b)=>a+b,0)||1);
+   info.style.cssText='background:#02152ded;padding:14px;line-height:1.7;font:16px/1.7 monospace;white-space:pre-wrap';
+   info.textContent='比較試験　'+panel+'面　'+canvas.width+'×'+canvas.height+'　'+label+'\n'+
+     (done?'計測完了':elapsed<3000?'準備中':'残り '+Math.ceil((33000-elapsed)/1000)+' 秒')+
+     (sorted.length?'\n平均 '+rate.toFixed(1)+' fps　フレーム間隔 p95 '+Math.round(sorted[Math.ceil(sorted.length*.95)-1])+' ms　最大 '+Math.round(sorted.at(-1))+' ms':'');
+ }
+ return done;
+}
 function loop(ms){
- const time=fixed??(Date.now()+offset)/1000;
+ if(bench&&benchStart===null)benchStart=ms;
+ const time=bench?155+(ms-benchStart)/1000:fixed??(Date.now()+offset)/1000;
  const frame=Math.floor((interaction==='demo'?ms/1000:time)*(low?24:30));
  if(frame!==last){
    draw(time);renderedAt=Date.now();last=frame;frames++;
-   if(debug&&ms-start>=1000){
-     info.textContent='Panel '+panel+'  '+canvas.width+'×'+canvas.height+'  '+(frames*1000/(ms-start)).toFixed(1)+' fps  '+(rtt===null?'Local clock':'LAN '+rtt+' ms')+(window.aquariumStatus?.()||'');
+   if(bench&&benchmark(ms))return;
+   if(previousFrame)worst=Math.max(worst,ms-previousFrame);
+   previousFrame=ms;
+   if(ms-start>=1000){
+     fps=Math.round(frames*10000/(ms-start))/10;
+     peak=Math.round(worst);worst=0;
+     if(debug&&!bench)info.textContent='Panel '+panel+'  '+canvas.width+'×'+canvas.height+'  '+(frames*1000/(ms-start)).toFixed(1)+' fps  '+(rtt===null?'Local clock':'LAN '+rtt+' ms')+(window.aquariumStatus?.()||'');
      frames=0;start=ms;
    }
  }

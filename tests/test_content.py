@@ -158,3 +158,62 @@ class Selection(unittest.TestCase):
             clapOnlyCount=3, thumpCount=7, clapCount=10))
         info = self.server['ctl_snapshot']()['clients']['2']
         self.assertEqual((info['clapOnlyCount'], info['thumpCount']), (3,7))
+
+    def test_display_calibration_persists(self):
+        self.select('aquarium')
+        change = self.server['ctl_command']
+        for key, value in [('bezel', 110), ('height6', 810)]:
+            change(dict(cmd='aquarium.set', key=key, value=value))
+        for key, value in [('bezel', 161), ('bezel', True), ('height6', 720)]:
+            with self.assertRaises(ValueError):
+                change(dict(cmd='aquarium.set', key=key, value=value))
+        self.start()
+        water = self.server['ctl_snapshot']()['aquarium']
+        self.assertEqual((water['bezel'], water['height6']), (110, 810))
+
+    def test_live_debug_expiry_and_camera_stop(self):
+        self.select('aquarium-camera')
+        debug = self.server['aquarium_debug']
+        with patch('time.time', return_value=1000):
+            self.assertFalse(self.server['ctl_snapshot']()['aquariumDebug'])
+            self.assertIsNone(debug()['owner'])
+            self.assertTrue(self.server['ctl_snapshot']()['aquariumDebug'])
+            for p in range(1, 7):
+                req = Request('/aquarium-view', dict(panel=p, face=[.1, -.1, .2] if p==6 else None))
+                self.server['handle_post'](req)
+                self.assertEqual(req.code, 200)
+            info = debug()
+            self.assertEqual(info['owner'], 6)
+            self.assertEqual(info['faces']['6'], [5.6, -.1, .2])
+            self.assertEqual(info['eye'][:3], [5.6, -.1, .2])
+        with patch('time.time', return_value=1005):
+            self.assertFalse(self.server['ctl_snapshot']()['aquariumDebug'])
+            self.assertFalse(debug()['faces'])
+            self.assertIsNone(debug()['owner'])
+            self.server['handle_post'](Request('/aquarium-view', dict(panel=3, face=[0, 0, .3])))
+            self.assertEqual(debug()['owner'], 3)
+            self.select('aquarium')
+            self.assertIsNone(debug()['owner'])
+            self.assertFalse(debug()['faces'])
+            self.select('aquarium-camera')
+            self.assertIsNone(debug()['owner'])
+
+    def test_debug_metrics_are_ephemeral(self):
+        self.select('aquarium')
+        debug = self.server['aquarium_debug']
+        metrics = dict(panel=6, fps=18.5, worst=124, width=1920, height=1080,
+                       renderer=0, camera='off', detect=0, link=0, bezel=105, rtt=8)
+        def post(m):
+            req = Request('/aquarium-debug', m)
+            self.server['handle_post'](req)
+            return req.code
+        with patch('time.time', return_value=1000):
+            self.assertEqual(post(metrics), 200)
+            self.assertFalse(debug()['stats'])
+            for bad in [dict(image='no'), dict(panel=7), dict(fps=float('nan')), dict(camera='unknown')]:
+                self.assertEqual(post(dict(metrics, **bad)), 400)
+            self.assertEqual(post(metrics), 200)
+            self.assertEqual(debug()['stats']['6'], metrics)
+            self.assertNotIn('fps', (self.kit/'content.json').read_text())
+        with patch('time.time', return_value=1005):
+            self.assertFalse(debug()['stats'])

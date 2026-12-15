@@ -18,6 +18,38 @@
 </div>
 <p>視差ありでは、無人時も検出を続けます。映像の記録・送信は行いません。</p>
 </section>
+<section id="diagnostics" hidden>
+<style>
+#diagnostics summary{cursor:pointer;color:#91ddec;font-weight:600;padding:5px 0}
+#diagnostics canvas{width:100%;display:block;background:#071729;border-radius:10px;margin-top:10px}
+#diagnostics .grid{margin-top:8px}
+#diagnostics output{display:block;color:#80e4cf;font-weight:bold;margin:8px 0}
+#diagnostics select,#diagnostics input{font:inherit;color:white;background:#193856;border:1px solid #527899;border-radius:6px;padding:7px}
+#diagnostics label{display:inline-block;margin:7px 4px 0 0;font-size:13px}
+#stations{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:10px}
+#stations button{font-size:13px;line-height:1.45;text-align:left;padding:8px;white-space:pre-line;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#stations button[data-owner=true]{border:2px solid #80e4cf}
+#stations button[data-slow=true]{color:#ffcf87}
+</style>
+<details id="diag">
+<summary>デバッグモード　視点・6台の負荷</summary>
+<p>緑枠は採用中のカメラ。各台をタップすると、その台の検出位置を拡大表示します。</p>
+<canvas id="map" width="900" height="550" aria-label="全体の共有視点と選択したカメラの頭の位置"></canvas>
+<output id="target">接続中…</output>
+<button id="follow">採用カメラに追従</button>
+<label>拡大 <select id="zoom"><option value="1">1倍</option><option value="2">2倍</option></select></label>
+<div id="stations"></div>
+<p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
+<p>距離は顔の幅16cm・水平画角60°を仮定した目安です。顔の大きさや画角で誤差が出ます。カメラ画像は送信しません。</p>
+<h2 style="margin-top:18px">画面間の調整</h2>
+<label>片側の幅 <input type="number" id="edge" min="0" max="160" step="1" value="105" style="width:78px"> px</label>
+<button id="applyEdge">全台に適用</button>
+<p>標準105px。次の画面に早く現れる場合は増やします。変更時は漂光の全画面を再読み込みします。</p>
+<div class="rowlabel">6台目だけ描画解像度を制限</div>
+<div class="grid" id="limit6"><button>解除</button><button>810p</button><button>540p</button></div>
+<p>画面間の幅と解像度は保存されます。解像度を下げても表示サイズは変わりません。</p>
+</details>
+</section>
   <section id="waterControls" hidden>
     <h2>漂光　水槽の演出</h2>
     <div id="waterGroups"></div>
@@ -92,6 +124,7 @@ function renderPanel(s,busy){
   const active=s&&s.aquarium&&['aquarium','aquarium-camera'].includes(s.content);
   inactive.hidden=!s||!!active;
   cam.hidden=waterPanel.hidden=!active;
+  configureDebug(active);
   if(!active)return;
   for(const btn of cam.querySelectorAll('button')){
     const enabled=btn.id==='on';
@@ -102,6 +135,105 @@ function renderPanel(s,busy){
   }
   renderWater();
 }
+const diagnostics=document.getElementById('diagnostics'),diag=document.getElementById('diag');
+const chart=document.getElementById('map'),ctx=chart.getContext('2d');
+const output=document.getElementById('target'),zoom=document.getElementById('zoom');
+const follow=document.getElementById('follow'),edge=document.getElementById('edge');
+const applyEdge=document.getElementById('applyEdge');
+const limits=[0,810,540],limitBtns=document.querySelectorAll('#limit6 button');
+const camLabel={off:'停止',starting:'準備中',ready:'使用可',insecure:'HTTP制限',
+ unavailable:'利用不可',denied:'許可なし',busy:'使用中・読取不可',missing:'機器なし',
+ disconnected:'切断',detector:'検出器エラー',error:'起動エラー'};
+let chosen=0,lastDiag=null,reading=false,edgeSetting=null;
+const cards=Array.from({length:6},(_,i)=>{
+ const btn=document.createElement('button');
+ btn.onclick=()=>{chosen=i+1;showDebug(lastDiag)};
+ document.getElementById('stations').appendChild(btn);
+ return btn;
+});
+follow.onclick=()=>{chosen=0;showDebug(lastDiag)};
+zoom.onchange=()=>showDebug(lastDiag);
+applyEdge.onclick=()=>{
+ if(edge.value===''||!edge.reportValidity())return;
+ sendWater({cmd:'aquarium.set',key:'bezel',value:Number(edge.value)});
+};
+limitBtns.forEach((btn,i)=>btn.onclick=()=>sendWater({cmd:'aquarium.set',key:'height6',value:limits[i]}));
+function configureDebug(active){
+ diagnostics.hidden=!active;
+ if(!active){diag.open=false;return}
+ const settings=state.aquarium;
+ if(edgeSetting!==settings.bezel){
+   edgeSetting=settings.bezel;
+   edge.value=edgeSetting>=0?edgeSetting:105;
+ }
+ applyEdge.disabled=savingContent||edgeSetting===undefined;
+ limitBtns.forEach((btn,i)=>{
+   btn.disabled=savingContent||settings.height6===undefined;
+   btn.setAttribute('aria-pressed',String(settings.height6===limits[i]));
+ });
+}
+function distance(size){return Math.round(8/(size*Math.tan(Math.PI/6)))}
+function showDebug(data){
+ ctx.clearRect(0,0,900,550);
+ const {faces={},stats={},owner,eye,camera}=data||{};
+ const p=chosen||owner||1,face=faces[p];
+ cards.forEach((btn,i)=>{
+   const k=i+1,m=stats[k],f=faces[k];
+   btn.dataset.owner=String(k===owner);
+   btn.dataset.slow=String(!!m&&m.fps<24);
+   btn.setAttribute('aria-pressed',String(k===chosen));
+   btn.textContent=k+'台目'+(k===owner?' ● 採用':'')+'  '+(f?'約'+distance(f[2])+'cm':'')+'\n'+
+     (m?m.fps+' fps　最長 '+m.worst+'\n'+m.width+'×'+m.height+'　縁 '+m.bezel+'\n'+
+      '同期 '+(m.rtt<0?'未同期':m.rtt)+'　検出 '+m.detect+'\n'+camLabel[m.camera]+
+      (camera&&!m.link?'・通信待ち':'')+(m.renderer===1?'・ソフト描画':m.renderer>1?'・GT '+m.renderer+'M':''):'未受信');
+ });
+ follow.setAttribute('aria-pressed',String(!chosen));
+ if(!data){output.textContent='診断データ待ち';return}
+ const text=(msg,x,y,color='#bdcfe3')=>{ctx.fillStyle=color;ctx.font='30px sans-serif';ctx.fillText(msg,x,y)};
+ const dot=(x,y,r,color)=>{ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fill()};
+ const green='#80e4cf';
+ text('共有視点　'+(owner?owner+'台目を採用'+(faces[owner]?'':'・保持中'):camera?'未検出':'カメラ停止'),24,42);
+ for(let i=0;i<6;i++){
+   ctx.fillStyle=i+1===owner?'#195357':'#203954';ctx.fillRect(24+i*143,64,137,65);
+   text(String(i+1),35+i*143,105);
+ }
+ if(eye[3]>.01)dot(Math.min(870,Math.max(30,24+eye[0]*143)),96,14,green);
+ const scale=Number(zoom.value);
+ text(p+'台目　'+(face?'約 '+distance(face[2])+' cm':'検出なし')+'　×'+scale,24,181);
+ ctx.save();ctx.beginPath();ctx.rect(22,205,856,321);ctx.clip();
+ ctx.fillStyle='#10273d';ctx.fillRect(22,205,856,321);
+ ctx.strokeStyle='#41607d';ctx.lineWidth=2;
+ for(let i=-4;i<=4;i++){
+   ctx.beginPath();ctx.moveTo(450+i*85,205);ctx.lineTo(450+i*85,526);ctx.stroke();
+   ctx.beginPath();ctx.moveTo(22,365+i*85);ctx.lineTo(878,365+i*85);ctx.stroke();
+ }
+ if(face){
+   const pitch=.476*(1+2*(stats[p]?.bezel??Number(edge.value))/1920);
+   const px=850*scale*face[2]*pitch/.16;
+   const x=Math.min(857,Math.max(43,450+(face[0]-p+.5)*px));
+   const y=Math.min(505,Math.max(226,365+face[1]*px));
+   const r=425*scale*face[2];
+   ctx.strokeStyle=p===owner?green:'#95caff';ctx.lineWidth=5;
+   ctx.beginPath();ctx.ellipse(x,y,r,r*1.19,0,0,2*Math.PI);ctx.stroke();
+   dot(x,y,11,ctx.strokeStyle);
+ }
+ ctx.restore();
+ output.textContent=!camera?'「視差あり」で追跡を開始':owner?
+   '共有位置 '+eye[0].toFixed(2)+' 台分　追従率 '+Math.round(eye[3]*100)+'%':'顔の検出を待っています';
+}
+async function pollDebug(){
+ if(reading||!diag.open||diagnostics.hidden||document.hidden)return;
+ reading=true;
+ try{
+   const res=await fetch('/aquarium-debug',{cache:'no-store',signal:AbortSignal.timeout(1500)});
+   if(!res.ok)throw Error();
+   const data=await res.json();
+   if(diag.open)showDebug(lastDiag=data);
+ }catch{showDebug(lastDiag=null);output.textContent='診断通信エラー。サーバの更新を確認してください。'}
+ finally{reading=false}
+}
+diag.ontoggle=()=>{showDebug(lastDiag=null);if(diag.open)pollDebug()};
+setInterval(pollDebug,250);
 </script>
 <script src="/remote.js"></script>
 </html>

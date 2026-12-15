@@ -632,6 +632,8 @@ WATER_OPTIONS = {
     "fish": (5, 2, 0),
     "snails": (3, 0),
     "gain": (1, .5, 1.35),
+    "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
+    "height6": (0, 810, 540),
 }
 
 
@@ -736,6 +738,10 @@ def _select_content(name, switch=False, camera_only=False):
         _save_selection(name, WATER, camera)
         if name == "christmas":
             WAVE_AT = 0
+        if name != CONTENT:
+            with VIEW_LOCK:
+                VIEW.__init__()
+                METRICS.clear()
         CONTENT, CAMERA_PREF = name, camera
 
 
@@ -762,7 +768,7 @@ def ctl_snapshot():
     with CLIENT_LOCK:
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
-    return {"now": now, "content": content, "exhibit": exhibit, "inter": inter,
+    return {"now": now, "aquariumDebug": now < DEBUG_UNTIL, "content": content, "exhibit": exhibit, "inter": inter,
             "camera": camera, "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
             "clients": clients, "clientLogs": client_logs}
 
@@ -1015,6 +1021,62 @@ VIEW = Viewpoint()
 VIEW_LOCK = threading.Lock()
 
 
+# Diagnostics are live only. No snapshots or positions are written to disk.
+DEBUG_UNTIL = 0
+METRICS = {}
+CAMERA_STATES = ("off", "starting", "ready", "insecure", "unavailable",
+                 "denied", "busy", "disconnected", "detector", "error", "missing")
+
+
+def aquarium_debug():
+    global DEBUG_UNTIL
+    now = int(time.time()*1000)
+    with VIEW_LOCK:
+        DEBUG_UNTIL = now + 3000
+        camera = CONTENT == "aquarium-camera"
+        tracking = camera and 0 <= now-VIEW.tick < 700
+        faces = {}
+        if tracking:
+            faces = dict((str(p), f) for p, (at, f) in VIEW.seen.items()
+                         if 0 <= now-at < 380)
+        stats = dict((str(p), m) for p, (at, m) in METRICS.items()
+                     if 0 <= now-at < 4000)
+        return dict(camera=camera, faces=faces, stats=stats,
+                    owner=VIEW.owner if tracking and now-VIEW.last < 700 else None,
+                    eye=list(VIEW.eye) if tracking else [3., 0., 0., 0.])
+
+
+def handle_metrics(handler):
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+        if not 0 < length <= 384:
+            raise ValueError()
+        data = json.loads(handler.rfile.read(length).decode("utf-8"))
+        limits = {"panel": (1, 6), "fps": (0, 120), "worst": (0, 60000),
+                  "rtt": (-1, 60000), "width": (1, 4096), "height": (1, 2160),
+                  "bezel": (0, 160), "renderer": (-1, 650), "link": (0, 1),
+                  "detect": (0, 60000)}
+        if not isinstance(data, dict) or set(data) != set(limits) | {"camera"}:
+            raise ValueError()
+        if data["camera"] not in CAMERA_STATES or data["renderer"] not in (-1, 0, 1, 640, 650):
+            raise ValueError()
+        for k, (lo, hi) in limits.items():
+            v = data[k]
+            if not _is_number(v) or not lo <= v <= hi:
+                raise ValueError()
+        panel = data["panel"]
+        if type(panel) is not int:
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        _send_json(handler, 400, {"error": "bad metrics"})
+        return
+    now = int(time.time()*1000)
+    with VIEW_LOCK:
+        if now < DEBUG_UNTIL and CONTENT != "christmas":
+            METRICS[panel] = (now, data)
+    _send_json(handler, 200, {"ok": True})
+
+
 def handle_view(handler):
     try:
         length = int(handler.headers.get("Content-Length") or 0)
@@ -1041,6 +1103,8 @@ def handle_view(handler):
 
 
 def handle_post(handler):
+    if handler.path == "/aquarium-debug":
+        return handle_metrics(handler)
     if handler.path == "/aquarium-view":
         return handle_view(handler)
     if handler.path.startswith("/clientlog"):
@@ -1158,6 +1222,9 @@ REMOTE_PAGES = {
 
 
 def handle_get(handler):
+    if handler.path == "/aquarium-debug":
+        _send_json(handler, 200, aquarium_debug())
+        return
     if handler.path.startswith("/sense"):
         _send_json(handler, 200, sense_snapshot())
         return
@@ -1219,7 +1286,7 @@ def log_filtered(handler, fmt, args):
     except Exception:
         msg = str(fmt)
     if "/time" not in msg and "/sense" not in msg and "/state" not in msg \
-            and "/clientlog" not in msg and "/aquarium-view" not in msg:
+            and "/clientlog" not in msg and "/aquarium-" not in msg:
         _log("%s %s" % (handler.client_address[0], msg))
 
 
