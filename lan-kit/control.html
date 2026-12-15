@@ -69,7 +69,7 @@
   .client { background: #0b1626; border: 1px solid #33507c; border-radius: 10px;
     padding: 9px 10px; font-size: 14px; line-height: 1.5; }
   .client b { color: #ffd94d; font-weight: 600; }
-  .client .dim { color: #9db4cc; font-size: 12px; display: block; }
+  .client .dim { color: #9db4cc; font-size: 12px; display: block; overflow-wrap: anywhere; }
   .client.stale { background: #5f2424; border-color: #c05050; }
   .client.stale b { color: #ffb3b3; }
   .client.never { opacity: .55; }
@@ -85,7 +85,7 @@
 <body>
 <div class="wrap">
   <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.4.2</span></div>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.4.3</span></div>
 
   <section>
     <h2>現在の状態</h2>
@@ -303,6 +303,34 @@ function renderClients() {
         (info.errors ? ' ／ エラー累計 ' + info.errors : '');
     }
     div.appendChild(dim);
+    if (info && info.at &&
+        (typeof info.micHp === 'number' ||
+         typeof info.micLevel === 'number' ||
+         typeof info.clapCount === 'number' || info.micStatus)) {
+      var diag = document.createElement('span');
+      diag.className = 'dim';
+      var diagParts = [];
+      if (typeof info.micHp === 'number') {
+        diagParts.push('HP ' + info.micHp.toFixed(1) +
+          (info.micHpLocked ? '（ロックアウト中）' : ''));
+      } else if (info.micHpLocked) {
+        diagParts.push('HP ロックアウト中');
+      }
+      if (typeof info.micLevel === 'number') {
+        diagParts.push('マイク ' + info.micLevel.toFixed(3));
+      }
+      if (typeof info.clapCount === 'number') {
+        diagParts.push('拍手検出 ' + info.clapCount + '回');
+      }
+      diag.textContent = diagParts.join(' ／ ');
+      if (diag.textContent) div.appendChild(diag);
+      if (info.micStatus) {
+        var micState = document.createElement('span');
+        micState.className = 'dim';
+        micState.textContent = 'マイク状態 ' + info.micStatus;
+        div.appendChild(micState);
+      }
+    }
     wrap.appendChild(div);
   }
   var logs = state.clientLogs || [];

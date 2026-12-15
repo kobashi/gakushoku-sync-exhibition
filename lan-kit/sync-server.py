@@ -37,7 +37,10 @@
     記録は client.log にサーバ時刻付き JSON Lines で追記し
     (2MB で client.log.1 へローテーション)、ハートビートは
     メモリ上の最終受信だけを保持して /state で配る (リモコンの
-    台別生存表示用)。client.log はキット zip に含めない。
+    台別生存表示用)。ハートビートにはマイク HP・生レベル・拍手
+    検出回数・マイク状態の診断項目も含め、別台検出か自台マイク
+    停止かをリモコンで切り分けられるようにする。client.log は
+    キット zip に含めない。
     LAN 内利用前提で認証は付けていない (README 参照)。
 
 使い方 (左端の iMac で):
@@ -460,7 +463,8 @@ def _seq_load():
 # エラー・ウォッチドッグ発動・起動をここへ送る。記録は client.log
 # にサーバ時刻付き JSON Lines で追記する。ハートビート (約10秒
 # ごと) はファイルには書かず、メモリ上の最終受信時刻・モード・
-# バージョンだけを保持して /state で配り、リモコンで台ごとの
+# バージョンとマイク診断 (HP・ロックアウト・生レベル・拍手検出
+# 回数・マイク状態) を保持して /state で配り、リモコンで台ごとの
 # 生存状態を表示する。client.log は messages.json 等と同じく
 # サーバ機側で生成されるファイルで、キット zip には含めない。
 CLIENT_LOG_FILE = os.path.join(HERE, "client.log")
@@ -468,7 +472,7 @@ CLIENT_LOG_MAX_BYTES = 2 * 1024 * 1024   # 超えたら client.log.1 へ回す
 CLIENT_LOG_TYPES = ("boot", "error", "watchdog", "watchdog-suppressed")
 CLIENT_BODY_MAX = 16384                  # POST 本文の上限 (バイト)
 CLIENT_LOCK = threading.Lock()
-CLIENTS = {}        # panel (int) -> {"at", "mode", "version", "errors"}
+CLIENTS = {}        # panel (int) -> {"at", "mode", "version", "errors", 診断項目...}
 CLIENT_LOGS = []    # 直近の記録 (新しい順、メモリ上のみ)
 CLIENT_LOGS_KEEP = 30
 CLIENT_LOGS_SEND = 8    # /state で配る件数
@@ -506,6 +510,49 @@ def _client_log_append(rec):
         pass
 
 
+CLIENT_DIAG_KEYS = ("micHp", "micHpLocked", "micLevel", "clapCount",
+                    "micStatus")
+
+
+def _client_diagnostics(data):
+    """ハートビートのマイク診断項目を検証して返す。
+
+    旧クライアント互換のため項目が無ければ空 dict。項目がある場合は
+    型・範囲を厳格に確認し、不正なら ValueError (→ 400)。HP は消費で
+    マイナスに入るため下限を許すが、異常な巨大値は受け付けない。
+    """
+    diag = {}
+    if "micHp" in data:
+        v = data.get("micHp")
+        if not _is_number(v) or v != v or v in (float("inf"), float("-inf")) \
+                or v < -100 or v > 100:
+            raise ValueError("bad micHp")
+        diag["micHp"] = float(v)
+    if "micHpLocked" in data:
+        v = data.get("micHpLocked")
+        if not isinstance(v, bool):
+            raise ValueError("bad micHpLocked")
+        diag["micHpLocked"] = v
+    if "micLevel" in data:
+        v = data.get("micLevel")
+        if not _is_number(v) or v != v or v in (float("inf"), float("-inf")) \
+                or v < 0 or v > 1:
+            raise ValueError("bad micLevel")
+        diag["micLevel"] = float(v)
+    if "clapCount" in data:
+        v = data.get("clapCount")
+        if not isinstance(v, int_types) or isinstance(v, bool) \
+                or v < 0 or v > 1000000000:
+            raise ValueError("bad clapCount")
+        diag["clapCount"] = int(v)
+    if "micStatus" in data:
+        v = _clean_text(data.get("micStatus"), 96)
+        if not v:
+            raise ValueError("bad micStatus")
+        diag["micStatus"] = v
+    return diag
+
+
 def client_log_store(data):
     """POST /clientlog を適用する。不正な内容は ValueError (→ 400)。
     ハートビートは最終受信の更新のみで、ファイルには書かない。"""
@@ -521,6 +568,7 @@ def client_log_store(data):
     version = _clean_text(data.get("version"), 32)
     errors = data.get("errors")
     errors = int(errors) if _is_number(errors) and errors >= 0 else None
+    diag = _client_diagnostics(data) if typ == "heartbeat" else {}
     with CLIENT_LOCK:
         # どの種別の受信でも、その台の最終受信として数える
         info = CLIENTS.get(panel, {})
@@ -531,6 +579,13 @@ def client_log_store(data):
             info["version"] = version
         if errors is not None:
             info["errors"] = errors
+        if typ == "heartbeat":
+            if diag:
+                info.update(diag)
+            else:
+                # 旧クライアントへ戻った場合に古い診断値を残さない
+                for key in CLIENT_DIAG_KEYS:
+                    info.pop(key, None)
         CLIENTS[panel] = info
         if typ == "heartbeat":
             return

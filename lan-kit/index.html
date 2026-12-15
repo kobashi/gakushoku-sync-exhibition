@@ -4885,6 +4885,37 @@ function makeInteractive(env) {
       gauge: micHpGauge
     };
   }
+  // 稼働状況モニタ用のマイク診断。ハートビートに載せ、拍手反応が
+  // 起きているのにこの台の HP が減らない場合に、別台が検出したのか、
+  // この台のマイク入力・AudioContext・analyser が止まっているのかを
+  // リモコンから切り分けられるようにする。音声そのものは送らない。
+  function micDiagnostics() {
+    var trackState = 'none', trackMuted = '-';
+    try {
+      var tracks = (sensor.stream && sensor.stream.getAudioTracks)
+        ? sensor.stream.getAudioTracks() : [];
+      var track = tracks && tracks.length ? tracks[0] : null;
+      if (track) {
+        trackState = track.readyState || 'unknown';
+        trackMuted = track.muted ? 'muted' : 'unmuted';
+      }
+    } catch (e) { trackState = 'error'; }
+    var ctxState = 'none';
+    try { if (audio.ctx && audio.ctx.state) ctxState = audio.ctx.state; }
+    catch (e) { ctxState = 'error'; }
+    var sensorState = STUB ? 'stub'
+      : (sensor.demo ? 'demo'
+        : (sensor.live ? 'live' : (sensor.starting ? 'starting' : 'off')));
+    return {
+      micHp: Math.round(micHp * 10) / 10,
+      micHpLocked: !!micHpLocked,
+      micLevel: Math.round(sensor.level * 1000) / 1000,
+      clapCount: sensor.clapSeq,
+      micStatus: sensorState + ' track:' + trackState + '/' + trackMuted +
+        ' ctx:' + ctxState + ' analyser:' + (sensor.analyser ? 'on' : 'off')
+    };
+  }
+  if (typeof window !== 'undefined') window.__micDiagnostics = micDiagnostics;
   // 画面上部の細い HP ゲージ。インタラクティブ中かつマイクが
   // 使える台だけに、展示を邪魔しない控えめな配色で出す。
   // ロックアウト中は灰色寄りにして状態が分かるようにする。
@@ -6369,6 +6400,7 @@ function makeInteractive(env) {
       mbTimbre: MB_TIMBRE,
       clapAnalyze: clapAnalyze,
       micHpState: micHpState,
+      micDiagnostics: micDiagnostics,
       micHpCost: micHpCost,
       bulbProbe: bulbProbe,
       zoneSenseAt: zoneSenseAt,
@@ -6546,7 +6578,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.4.2';
+  var PAGE_VERSION = '3.4.3';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
@@ -6581,6 +6613,15 @@ function makeInteractive(env) {
       if (!payload.mode) payload.mode = wdMode();
       payload.errors = window.__wd ? window.__wd.errCount : 0;
       payload.uptime = Math.round((Date.now() - wdBootAt) / 1000);
+      if (payload.type === 'heartbeat' &&
+          typeof window.__micDiagnostics === 'function') {
+        var diag = window.__micDiagnostics();
+        payload.micHp = diag.micHp;
+        payload.micHpLocked = diag.micHpLocked;
+        payload.micLevel = diag.micLevel;
+        payload.clapCount = diag.clapCount;
+        payload.micStatus = diag.micStatus;
+      }
       var body = JSON.stringify(payload);
       if (navigator.sendBeacon) {
         // text/plain にして CORS プリフライトを避ける (サーバは
