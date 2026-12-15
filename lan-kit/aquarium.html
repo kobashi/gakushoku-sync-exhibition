@@ -40,7 +40,8 @@ if(programme){
       if(state.content&&state.content!==programme){location.reload();return}
       if(state.aquarium){
         // Rebuild the static reef meshes when panel pitch changes.
-        if(bezelPixels(state.aquarium)!==bezel){location.reload();return}
+        if(bezelPixels(state.aquarium)!==bezel||
+           (interaction==='1'&&water.detector!==state.aquarium.detector)){location.reload();return}
         const resize6=panel===6&&water.height6!==state.aquarium.height6;
         water=state.aquarium;
         if(resize6)resize();
@@ -890,7 +891,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js';
+ tracker.src='head/view.js?v=2';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  document.head.appendChild(tracker);
 }

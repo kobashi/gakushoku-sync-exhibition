@@ -1,18 +1,82 @@
-// Camera frames never leave this computer. No frame history or identity matching.
-importScripts('pico.js');
-(async()=>{
+// Local inference only. No images or face descriptors leave this worker.
+async function yunet(){
+  importScripts('ort/ort.wasm.min.js');
+  ort.env.wasm.wasmPaths=new URL('ort/',self.location.href).href;
+  ort.env.wasm.numThreads=1;
+  ort.env.wasm.simd=true;
+  const session=await ort.InferenceSession.create('yunet.onnx',{executionProviders:['wasm']});
+  let input;
+  return async ({rgba,w,h})=>{
+    // YuNet uses BGR planes in [0,255]. Pad to multiples of the largest stride.
+    const W=Math.ceil(w/32)*32,H=Math.ceil(h/32)*32,n=W*H;
+    if(!input||input.length!==3*n)input=new Float32Array(3*n);
+    for(let y=0,i=0;y<h;y++){
+      for(let x=0;x<w;x++,i+=4){
+        const p=y*W+x;
+        input[p]=rgba[i+2];input[n+p]=rgba[i+1];input[2*n+p]=rgba[i];
+      }
+    }
+    const out=await session.run({input:new ort.Tensor('float32',input,[1,3,H,W])});
+    const hits=[];
+    for(const s of [8,16,32]){
+      const cls=out['cls_'+s].data,obj=out['obj_'+s].data,box=out['bbox_'+s].data;
+      const cols=W/s;
+      for(let i=0;i<cls.length;i++){
+        const score=Math.sqrt(Math.min(1,Math.max(0,cls[i]))*Math.min(1,Math.max(0,obj[i])));
+        if(!(score>=.68))continue;
+        const x=(i%cols+box[4*i])*s,y=(Math.floor(i/cols)+box[4*i+1])*s;
+        const width=Math.exp(box[4*i+2])*s,height=Math.exp(box[4*i+3])*s;
+        if(x<0||x>w||y<0||y>h||width<.04*w||width>w||height>h*1.2)continue;
+        hits.push({x,y,width,height,score});
+      }
+    }
+    // Suppress duplicate predictions from overlapping grid cells.
+    const faces=[];
+    for(const a of hits.sort((a,b)=>b.score-a.score)){
+      if(faces.some(b=>Math.abs(a.x-b.x)<(a.width+b.width)*.29 &&
+                       Math.abs(a.y-b.y)<(a.height+b.height)*.29))continue;
+      faces.push(a);
+    }
+    return faces.sort((a,b)=>b.width-a.width).slice(0,6).map(f=>[f.x/w,f.y/h,f.width/w]);
+  };
+}
+
+async function cascade(){
+  importScripts('pico.js');
   const bytes=new Int8Array(await (await fetch('facefinder')).arrayBuffer());
   if(bytes.length!==239632)throw Error('Missing facefinder');
   const classify=pico.unpack_cascade(bytes);
-  onmessage=({data:{rgba,w,h}})=>{
+  return ({rgba,w,h})=>{
     const pixels=new Uint8Array(w*h);
     for(let i=0,j=0;i<pixels.length;i++,j+=4)
       pixels[i]=(rgba[j]*2+rgba[j+1]*5+rgba[j+2])>>3;
     const hits=pico.run_cascade({pixels,nrows:h,ncols:w,ldim:w},classify,
-        {shiftfactor:.09,minsize:22,maxsize:h-2,scalefactor:1.13});
-    const boxes=pico.cluster_detections(hits,.25)
-      .filter(b=>b[3]>16).sort((a,b)=>b[2]-a[2]).slice(0,6);
-    postMessage(boxes.map(([y,x,size])=>[x/w,y/h,size/w]));
+        {shiftfactor:.085,minsize:18,maxsize:h-2,scalefactor:1.13});
+    return pico.cluster_detections(hits,.25)
+      .filter(b=>b[3]>12).sort((a,b)=>b[2]-a[2]).slice(0,6)
+      .map(([y,x,size])=>[x/w,y/h,size/w]);
   };
-  postMessage('ready');
+}
+
+(async()=>{
+  let detect,engine='yunet';
+  async function fallback(){
+    engine='pico';
+    detect=await cascade();
+  }
+  if(new URL(self.location.href).searchParams.get('engine')==='pico')await fallback();
+  else try{detect=await yunet()}catch(e){console.warn('YuNet unavailable',e);await fallback()}
+  onmessage=async ({data})=>{
+    try{postMessage(await detect(data))}
+    catch(e){
+      try{
+        if(engine==='pico')throw e;
+        console.warn('YuNet inference failed',e);
+        await fallback();
+        postMessage(engine);
+        postMessage(await detect(data));
+      }catch{postMessage('error')}
+    }
+  };
+  postMessage(engine);
 })().catch(()=>postMessage('error'));

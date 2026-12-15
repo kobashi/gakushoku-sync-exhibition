@@ -9,23 +9,33 @@
   let detect=0;
   let camera='starting',link=false,worker,stream,busy=false,ready=false;
   let previous=[],lock=null,observed=0,stamp=-1,sent=0,stopped=false;
-  const buffer=[];
+  const requested=programme?water.detector:q.get('detector');
+  const buffer=[],results=[];
+  function trimResults(now){
+    while(results.length&&now-results[0].at>5000)results.shift();
+  }
   function near(a,b){
     return Math.hypot(a[0]-b[0],a[1]-b[1])<Math.max(.083,a[2]*.73)
       && Math.abs(a[2]-b[2])<a[2]*.38;
   }
   function confirm(boxes){
     const now=performance.now();
-    // Two frames to acquire. Retain a similarly sized local target during ties.
-    const stable=boxes.filter(a=>previous.some(b=>near(a,b)));
-    previous=boxes;
-    const old=lock&&now-observed<390&&stable.find(a=>near(a,lock));
+    // Require two hits in three frames, tolerating one missed detection.
+    previous=previous.filter(frame=>now-frame.at<=480);
+    const current=lock&&now-observed<400;
+    const stable=boxes.filter(a=>(current&&near(a,lock))||
+      previous.some(frame=>frame.boxes.some(b=>near(a,b))));
+    previous.push({at:now,boxes});
+    if(previous.length>2)previous.shift();
+    if(!stable.length)return;
+    const old=current&&stable.find(a=>near(a,lock));
     const best=old&&old[2]*1.12>=stable[0][2]?old:stable[0];
-    if(!best)return;
-    lock=best;observed=now;
+    // Small width errors at 2 m amplify lateral jitter in the shared pose.
+    const size=best===old ? .6*lock[2]+.4*best[2]:best[2];
+    lock=[best[0],best[1],size];observed=now;
   }
   function observation(){
-    if(!lock||performance.now()-observed>190)return null;
+    if(!lock||performance.now()-observed>260)return null;
     const [x,y,s]=lock;
     // Convert face widths to pitches using the actual hidden screen gap.
     const ratio=.16/(.476*step/(1920/1080));
@@ -34,6 +44,7 @@
             Math.min(1,Math.max(.04,s*calibration))].map(v=>+v.toFixed(4));
   }
   function closeCamera(){
+    results.length=0;detect=0;
     ready=busy=false;previous=[];lock=null;
     worker?.terminate();stream?.getTracks().forEach(t=>t.stop());
     video.srcObject=null;sample.width=0;
@@ -42,18 +53,24 @@
     if(!navigator.mediaDevices?.getUserMedia){camera=isSecureContext?'unavailable':'insecure';return}
     try{
       stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
-        width:{ideal:320},height:{ideal:180},frameRate:{ideal:10,max:15}}});
+        width:{ideal:640},height:{ideal:360},frameRate:{ideal:10,max:15}}});
       if(stopped){closeCamera();return}
       video.srcObject=stream;await video.play();
-      sample.width=256;sample.height=Math.round(256*video.videoHeight/video.videoWidth);
-      worker=new Worker('head/detect.js');
+      sample.width=384;sample.height=Math.round(384*video.videoHeight/video.videoWidth);
+      worker=new Worker('head/detect.js?v=2'+(requested==='pico'?'&engine=pico':''));
       const failure=()=>{camera='detector';closeCamera()};
       worker.onerror=failure;
       worker.onmessage=({data})=>{
         if(data==='error')return failure();
-        if(data==='ready'){ready=true;camera='ready';return}
+        if(data==='yunet'||data==='pico'){
+          ready=true;camera=data;
+          return;
+        }
         busy=false;
         detect=Math.round(performance.now()-sent);
+        const now=performance.now();
+        trimResults(now);
+        results.push({at:now,hit:detect<350&&data.length>0});
         if(detect<350)confirm(data);
       };
       stream.getVideoTracks()[0].onended=()=>{
@@ -65,6 +82,8 @@
   }
   function capture(){
     if(!ready||busy||video.readyState<2||video.currentTime===stamp)return;
+    // Limit sustained CPU use on slower Macs, never queue camera frames.
+    if(detect>65&&performance.now()-sent<200)return;
     stamp=video.currentTime;
     const {width:w,height:h}=sample;
     ctx.drawImage(video,0,0,w,h);
@@ -109,7 +128,11 @@
     }
     return eye;
   };
-  window.cameraMetrics=()=>({camera,link:Number(link),detect:Math.min(detect,60000)});
+  window.cameraMetrics=()=>{
+    trimResults(performance.now());
+    return {camera,link:Number(link),detect:Math.min(detect,60000),
+      hits:results.filter(r=>r.hit).length,checks:results.length};
+  };
   window.aquariumStatus=()=> '  cam '+camera+' '+(observation()?'face':'—')+
     '  '+(link?'LAN':'offline')+'  view '+Math.round(eye[3]*100)+'%';
   const timer=setInterval(capture,125);

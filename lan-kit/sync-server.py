@@ -634,6 +634,7 @@ WATER_OPTIONS = {
     "gain": (1, .5, 1.35),
     "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
     "height6": (0, 810, 540),
+    "detector": ("yunet", "pico"),
 }
 
 
@@ -1024,7 +1025,7 @@ VIEW_LOCK = threading.Lock()
 # Diagnostics are live only. No snapshots or positions are written to disk.
 DEBUG_UNTIL = 0
 METRICS = {}
-CAMERA_STATES = ("off", "starting", "ready", "insecure", "unavailable",
+CAMERA_STATES = ("off", "starting", "ready", "yunet", "pico", "insecure", "unavailable",
                  "denied", "busy", "disconnected", "detector", "error", "missing")
 
 
@@ -1056,6 +1057,9 @@ def handle_metrics(handler):
                   "rtt": (-1, 60000), "width": (1, 4096), "height": (1, 2160),
                   "bezel": (0, 160), "renderer": (-1, 650), "link": (0, 1),
                   "detect": (0, 60000)}
+        # Older diagnostics clients omit the rolling detector counts.
+        if isinstance(data, dict) and ("hits" in data or "checks" in data):
+            limits.update(hits=(0, 60), checks=(0, 60))
         if not isinstance(data, dict) or set(data) != set(limits) | {"camera"}:
             raise ValueError()
         if data["camera"] not in CAMERA_STATES or data["renderer"] not in (-1, 0, 1, 640, 650):
@@ -1064,6 +1068,9 @@ def handle_metrics(handler):
             v = data[k]
             if not _is_number(v) or not lo <= v <= hi:
                 raise ValueError()
+        if "hits" in data and (type(data["hits"]) is not int or
+                               type(data["checks"]) is not int or data["hits"] > data["checks"]):
+            raise ValueError()
         panel = data["panel"]
         if type(panel) is not int:
             raise ValueError()

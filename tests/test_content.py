@@ -217,3 +217,22 @@ class Selection(unittest.TestCase):
             self.assertNotIn('fps', (self.kit/'content.json').read_text())
         with patch('time.time', return_value=1005):
             self.assertFalse(debug()['stats'])
+
+    def test_face_engine_and_recent_detections(self):
+        self.select('aquarium-camera')
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['detector'], 'yunet')
+        command = self.server['ctl_command']
+        with self.assertRaises(ValueError):
+            command(dict(cmd='aquarium.set', key='detector', value='invalid'))
+        command(dict(cmd='aquarium.set', key='detector', value='pico'))
+        self.start()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['detector'], 'pico')
+        debug = self.server['aquarium_debug']
+        debug()
+        for hits, checks, code in [(19, 20, 200), (25, 20, 400), (-1, 0, 400)]:
+            req = Request('/aquarium-debug', dict(panel=1, fps=30, worst=50,
+                width=1920, height=1080, renderer=640, camera='yunet', detect=25,
+                link=1, bezel=105, rtt=4, hits=hits, checks=checks))
+            self.server['handle_post'](req)
+            self.assertEqual(req.code, code)
+        self.assertEqual(debug()['stats']['1']['hits'], 19)
