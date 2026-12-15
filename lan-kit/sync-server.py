@@ -511,8 +511,9 @@ def _client_log_append(rec):
 
 
 CLIENT_DIAG_KEYS = ("micHp", "micHpLocked", "micLevel", "clapCount",
-                    "clapGuardCount", "clapRefractoryCount",
-                    "clapRiseCount", "clapFlatCount", "micStatus")
+                    "clapOnlyCount", "clapGuardCount",
+                    "clapRefractoryCount", "clapRiseCount",
+                    "clapFlatCount", "thumpCount", "micStatus")
 
 
 def _client_diagnostics(data):
@@ -540,8 +541,9 @@ def _client_diagnostics(data):
                 or v < 0 or v > 1:
             raise ValueError("bad micLevel")
         diag["micLevel"] = float(v)
-    for key in ("clapCount", "clapGuardCount", "clapRefractoryCount",
-                "clapRiseCount", "clapFlatCount"):
+    for key in ("clapCount", "clapOnlyCount", "clapGuardCount",
+                "clapRefractoryCount", "clapRiseCount",
+                "clapFlatCount", "thumpCount"):
         if key in data:
             v = data.get(key)
             if not isinstance(v, int_types) or isinstance(v, bool) \
@@ -637,6 +639,7 @@ def _water_defaults():
     return dict((k, choices[0]) for k, choices in WATER_OPTIONS.items())
 
 
+CAMERA_PREF = False
 WATER = _water_defaults()
 WATER_OFFSET = 0
 WAVE_AT = 0
@@ -647,11 +650,11 @@ def _valid_option(key, value):
             and not isinstance(value, bool) and value in WATER_OPTIONS[key])
 
 
-def _save_selection(name, settings):
+def _save_selection(name, settings, camera):
     tmp = CONTENT_FILE + ".tmp"
     try:
         with open(tmp, "wb") as f:
-            f.write(json.dumps({"content": name, "aquarium": settings}).encode("utf-8"))
+            f.write(json.dumps({"content": name, "aquarium": settings, "camera": camera}).encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())
         os.rename(tmp, CONTENT_FILE)
@@ -676,7 +679,7 @@ def _water_command(cmd, data):
                 raise ValueError("invalid aquarium option")
             new = dict(WATER)
             new[key] = value
-        _save_selection(CONTENT, new)
+        _save_selection(CONTENT, new, CAMERA_PREF)
         # Keep simulated time continuous when changing the common playback rate.
         WATER_OFFSET += now * (WATER["speed"] - new["speed"])
         WATER = new
@@ -694,7 +697,8 @@ def _content_ready(name):
 
 
 def _content_load():
-    global CONTENT, WATER, WATER_OFFSET, WAVE_AT
+    global CONTENT, WATER, WATER_OFFSET, WAVE_AT, CAMERA_PREF
+    CAMERA_PREF = False
     WATER, WATER_OFFSET, WAVE_AT = _water_defaults(), 0, 0
     CONTENT = "christmas"
     if not os.path.exists(CONTENT_FILE):
@@ -710,25 +714,36 @@ def _content_load():
         if not _content_ready(name):
             raise ValueError("unknown or incomplete content")
         CONTENT = name
+        CAMERA_PREF = (name == "aquarium-camera" or
+                       (name == "christmas" and saved.get("camera") is True))
     except (IOError, OSError, ValueError, KeyError, TypeError) as e:
         _log("content.json: using christmas (%s)" % e)
 
 
-def _select_content(name):
-    global CONTENT, WAVE_AT
-    if not _content_ready(name):
-        raise ValueError("unknown or incomplete content")
+def _select_content(name, switch=False, camera_only=False):
+    global CONTENT, WAVE_AT, CAMERA_PREF
     with CTL_LOCK:
-        _save_selection(name, WATER)
+        if camera_only and CONTENT == "christmas":
+            raise ValueError("aquarium inactive")
+        if switch:
+            if name not in ("christmas", "aquarium"):
+                raise ValueError("bad exhibition")
+            if name == "aquarium" and CAMERA_PREF:
+                name = "aquarium-camera"
+        if not _content_ready(name):
+            raise ValueError("unknown or incomplete content")
+        camera = CAMERA_PREF if name == "christmas" else name == "aquarium-camera"
+        _save_selection(name, WATER, camera)
         if name == "christmas":
             WAVE_AT = 0
-        CONTENT = name
+        CONTENT, CAMERA_PREF = name, camera
 
 
 def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
         content = CONTENT
+        camera = CAMERA_PREF
         aquarium = dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT)
         exhibit = dict(CTL["exhibit"])
         inter = dict(CTL["inter"])
@@ -748,7 +763,7 @@ def ctl_snapshot():
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
     return {"now": now, "content": content, "exhibit": exhibit, "inter": inter,
-            "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
+            "camera": camera, "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
             "clients": clients, "clientLogs": client_logs}
 
 
@@ -757,7 +772,14 @@ def ctl_command(data):
     不正なコマンドは ValueError (→ 400)。"""
     cmd = data.get("cmd")
     now = int(time.time() * 1000)
-    if cmd == "content.select":
+    if cmd == "exhibition.select":
+        _select_content(data.get("content"), switch=True)
+    elif cmd == "aquarium.camera":
+        if not isinstance(data.get("enabled"), bool):
+            raise ValueError("bad camera mode")
+        _select_content("aquarium-camera" if data["enabled"] else "aquarium",
+                        camera_only=True)
+    elif cmd == "content.select":  # compatibility with v3.6 remote
         _select_content(data.get("content"))
     elif cmd in ("aquarium.set", "aquarium.reset", "aquarium.wave"):
         _water_command(cmd, data)
@@ -1128,6 +1150,13 @@ else:
             log_filtered(self, fmt, args)
 
 
+REMOTE_PAGES = {
+    "/control": "selector.html",
+    "/control/christmas": "control.html",
+    "/control/aquarium": "aquarium-control.html",
+}
+
+
 def handle_get(handler):
     if handler.path.startswith("/sense"):
         _send_json(handler, 200, sense_snapshot())
@@ -1135,13 +1164,13 @@ def handle_get(handler):
     if handler.path.startswith("/state"):
         _send_json(handler, 200, ctl_snapshot())
         return
-    if handler.path == "/control" or handler.path.startswith("/control?"):
-        # リモコンパネル (control.html) をキャッシュなしで返す
+    remote = REMOTE_PAGES.get(handler.path.split("?", 1)[0].rstrip("/"))
+    if remote:
         try:
-            with open(os.path.join(HERE, "control.html"), "rb") as f:
+            with open(os.path.join(HERE, remote), "rb") as f:
                 data = f.read()
         except Exception:
-            _send_json(handler, 404, {"error": "control.html not found"})
+            _send_json(handler, 404, {"error": remote + " not found"})
             return
         handler.send_response(200)
         handler.send_header("Content-Type", "text/html; charset=utf-8")

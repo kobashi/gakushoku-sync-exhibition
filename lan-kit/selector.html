@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>展示切替｜学食飾り棚</title>
+<link rel="stylesheet" href="/remote.css">
+<style>
+#choices button{min-height:130px;font-weight:600}
+#choices svg{width:48px;height:48px;display:block;margin:0 auto 8px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+#choices button[aria-pressed=true]::before{content:none}
+#choices button[aria-pressed=true] small{color:#8ff5e1}
+</style>
+<main>
+<small>学食飾り棚　／　6面同期展示</small>
+<h1>展示切替</h1>
+<div id="status" role="status">接続中…</div>
+<section>
+<h2>全台で再生する展示</h2>
+<div class="grid pair" id="choices">
+<button disabled data-content="christmas">
+<svg viewBox="0 0 48 48" aria-hidden="true"><path id="ray" d="M24 3v42M18 8l6 6 6-6M18 40l6-6 6 6"/><use href="#ray" transform="rotate(60 24 24)"/><use href="#ray" transform="rotate(120 24 24)"/></svg>
+クリスマス<small></small></button>
+<button disabled data-content="aquarium">
+<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M6 24a18 18 0 0 1 36 0q-5 5-9 0-5 5-9 0-5 5-9 0-5 5-9 0ZM14 24q0-16 10-18 10 2 10 18M14 26c7 7-7 7 0 15M24 25c7 8-7 11 0 19M34 26c-7 7 7 7 0 15"/></svg>
+漂光<small></small></button>
+</div>
+<p>選択は6台に反映され、次回起動後も維持されます。</p>
+<p id="preference"></p>
+<div id="error" role="alert"></div>
+</section>
+<nav><h2>操作用リモコン</h2>
+<a href="/control/christmas">クリスマス展示</a>
+<a href="/control/aquarium">アクアリウム「漂光」</a>
+<p>リモコンを開くだけでは展示は切り替わりません。</p>
+</nav>
+<small>展示LAN専用　認証なし　v3.7.0</small>
+</main>
+<script>
+const choices=document.querySelectorAll('[data-content]');
+for(const btn of choices){
+  btn.onclick=()=>exchange({cmd:'exhibition.select',content:btn.dataset.content});
+}
+function renderPanel(s,busy){
+  const current=s&&s.content==='aquarium-camera'?'aquarium':s&&s.content;
+  for(const btn of choices){
+    const on=btn.dataset.content===current;
+    btn.disabled=busy||!s||typeof s.camera!=='boolean'||on;
+    btn.setAttribute('aria-pressed',String(on));
+    btn.querySelector('small').textContent=on?'✓ 展示中':'切り替える';
+  }
+  document.getElementById('preference').textContent=s&&s.camera?
+    '漂光は視差ありで再生し、カメラを使用します。':'';
+}
+</script>
+<script src="/remote.js"></script>
+</html>

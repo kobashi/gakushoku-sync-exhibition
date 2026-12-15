@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<title>学食飾り棚・同期展示 — リモコンパネル</title>
+<title>クリスマス展示 — リモコン</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   html, body { margin: 0; padding: 0; background: #0b1626; color: #eef3fa;
@@ -80,53 +80,17 @@
   ul.clogs li span { color: #9db4cc; font-size: 12.5px; margin-right: 8px; }
   ul.clogs li.warn { border-color: #a97c2f; }
   ul.clogs li.bad { border-color: #c05050; }
-  #selector button { min-height:70px; padding:10px 2px; font-size:13px; }
-  #selector [aria-pressed="true"] { background:#134b4b; border-color:#63e7cc; color:#d7fff5; }
-  #selector [aria-pressed="true"] small { color:#9ef5dc; }
-  #selector [aria-pressed="true"]::before { content:"✓"; }
-  #contentError:empty { display:none; }
-  #contentLabel { color:#80e4cf; font-weight:600; }
-  @media(max-width:380px){ #selector button { font-size:12px } }
-  #waterControls .grid { gap:6px; }
-  #waterControls button { padding:10px 2px; font-size:13px; }
-  #waterControls [aria-pressed=true] { border-color:#69e1d5; color:#bafff3; background:#104952; }
-  #waterControls [aria-pressed=true]::before { content:"✓ "; }
-  #waterControls .rowlabel { margin-top:12px; }
-  #waterGroups > div:first-child .rowlabel { margin-top:0; }
-  #waterControls .pair { grid-template-columns:1fr 1fr; }
-  #waterWave { background:linear-gradient(110deg,#075478,#265391); margin-top:14px; width:100%; }
-  #waterReset { margin-top:10px; width:100%; }
-  #waterError:empty {display:none}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.6.0</span></div>
-
-  <section id="selector">
-    <h2>コンテンツ選択 <span id="contentLabel" role="status">接続中…</span></h2>
-    <div class="grid">
-      <button data-content="christmas" disabled>クリスマス<small>既存の展示</small></button>
-      <button data-content="aquarium" disabled>漂光・通常<small>カメラなし</small></button>
-      <button data-content="aquarium-camera" disabled>漂光・視差<small>カメラ使用</small></button>
-    </div>
-    <div class="note" style="margin-top:10px">全6台に反映し、次回の自動起動後も選択を維持します。</div>
-    <div class="err" id="contentError" role="alert"></div>
-  </section>
+  <a href="/control" style="color:#80e4cf;font-size:14px">‹ 展示切替へ</a>
+  <h1 id="titleTap">クリスマス展示 リモコン</h1>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.5.1</span></div>
 
   <section>
     <h2>現在の状態</h2>
     <div class="status" id="status">読み込み中…</div>
-  </section>
-
-  <section id="waterControls" hidden>
-    <h2>漂光　水槽の演出</h2>
-    <div id="waterGroups"></div>
-    <button id="waterWave">光の波を流す<small>左端から右端まで約12秒</small></button>
-    <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
-    <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
-    <div class="err" id="waterError" role="alert"></div>
   </section>
 
   <section>
@@ -141,7 +105,7 @@
     </div>
   </section>
 
-  <div id="christmasControls">
+  <div id="christmasControls" hidden>
   <section>
     <h2>展示の強制切替</h2>
     <div class="rowlabel">版A（正版）</div>
@@ -345,7 +309,8 @@ function renderClients() {
     if (info && info.at &&
         (typeof info.micHp === 'number' ||
          typeof info.micLevel === 'number' ||
-         typeof info.clapCount === 'number' || info.micStatus)) {
+         typeof info.clapCount === 'number' ||
+         typeof info.clapOnlyCount === 'number' || typeof info.thumpCount === 'number' || info.micStatus)) {
       var diag = document.createElement('span');
       diag.className = 'dim';
       var diagParts = [];
@@ -358,8 +323,16 @@ function renderClients() {
       if (typeof info.micLevel === 'number') {
         diagParts.push('マイク ' + info.micLevel.toFixed(3));
       }
-      if (typeof info.clapCount === 'number') {
+      // 拍手と低音トリガーは分けて表示する (どちらも枠内回数)。
+      // clapOnlyCount が無い旧クライアントでは、通算 clapCount
+      // (低音トリガー分も含む) を従来どおり表示する
+      if (typeof info.clapOnlyCount === 'number') {
+        diagParts.push('拍手検出 ' + info.clapOnlyCount + '回（枠内）');
+      } else if (typeof info.clapCount === 'number') {
         diagParts.push('拍手検出 ' + info.clapCount + '回');
+      }
+      if (typeof info.thumpCount === 'number') {
+        diagParts.push('低音トリガー ' + info.thumpCount + '回');
       }
       diag.textContent = diagParts.join(' ／ ');
       if (diag.textContent) div.appendChild(diag);
@@ -413,110 +386,13 @@ function renderClients() {
   empty.style.display = logs.length ? 'none' : 'block';
 }
 
-var waterFields = [
-  ['scene','水の色',[['深い青','blue'],['青緑','lagoon'],['夜の海','night']]],
-  ['speed','遊泳速度',[['ゆっくり',.6],['標準',1],['速め',1.4]]],
-  ['glow','クラゲの発光',[['控えめ',.65],['標準',1],['強め',1.4]]],
-  ['density','クラゲの数（6面全体）',[['6匹',6],['12匹',12],['23匹',23]]],
-  ['fish','小魚',[['なし',0],['2匹',2],['5匹',5]]],
-  ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
-  ['gain','視差の強さ',[['弱',.5],['標準',1],['強',1.35]]]
-];
-var waterPanel = document.getElementById('waterControls');
-var waveButton = document.getElementById('waterWave');
-var resetButton = document.getElementById('waterReset');
-function sendWater(payload){
-  if (savingContent) return;
-  savingContent = true;
-  contentButtons.forEach(function(btn){btn.disabled=true;});
-  renderWater();
-  send(payload,'waterError',null,function(){
-    savingContent=false;
-    showSelection();
-    renderWater();
-  });
-}
-waterFields.forEach(function(field){
-  var group=document.createElement('div');
-  group.id='water-'+field[0];
-  var label=document.createElement('div');
-  label.textContent=field[1];label.className='rowlabel';
-  group.appendChild(label);
-  var row=document.createElement('div');
-  row.className=field[2].length===2?'grid pair':'grid';
-  row.setAttribute('role','group');
-  row.setAttribute('aria-label',field[1]);
-  field[2].forEach(function(choice){
-    var btn=document.createElement('button');
-    btn.textContent=choice[0];
-    btn.onclick=function(){
-      if(state.aquarium[field[0]]!==choice[1])
-        sendWater({cmd:'aquarium.set',key:field[0],value:choice[1]});
-    };
-    row.appendChild(btn);
-  });
-  group.appendChild(row);
-  document.getElementById('waterGroups').appendChild(group);
-});
-waveButton.onclick=function(){sendWater({cmd:'aquarium.wave'});};
-resetButton.onclick=function(){
-  if(confirm('漂光の設定を初期値に戻しますか？ 表示中の展示とクリスマスの設定は変わりません。'))
-    sendWater({cmd:'aquarium.reset'});
-};
-function renderWater(){
-  var settings=state.aquarium;
-  waterPanel.hidden=state.content==='christmas'||!settings;
-  if(waterPanel.hidden)return;
-  waterFields.forEach(function(field){
-    var group=document.getElementById('water-'+field[0]);
-    group.hidden=field[0]==='gain'&&state.content!=='aquarium-camera';
-    group.querySelectorAll('button').forEach(function(btn,i){
-      btn.setAttribute('aria-pressed',String(settings[field[0]]===field[2][i][1]));
-      btn.disabled=savingContent;
-    });
-  });
-  var ms=settings.waveAt-state.now;
-  var running=settings.waveAt>0 && ms>-12000;
-  waveButton.disabled=savingContent||running;
-  waveButton.firstChild.nodeValue=running?(ms>0?'全台で開始準備中':'光の波　残り'+Math.ceil((12000+ms)/1000)+'秒'):'光の波を流す';
-  resetButton.disabled=savingContent;
-}
-var contentLabels = {christmas:'クリスマス', aquarium:'漂光・通常', 'aquarium-camera':'漂光・視差'};
-var contentButtons = document.querySelectorAll('#selector button');
-var savingContent = false;
-function showSelection() {
-  var key = state && state.content;
-  document.getElementById('contentLabel').textContent = savingContent ? '保存中…' :
-    (contentLabels[key] || 'サーバ更新が必要です');
-  contentButtons.forEach(function(btn) {
-    var current = btn.dataset.content === key;
-    btn.setAttribute('aria-pressed', String(current));
-    btn.disabled = savingContent || !contentLabels[key];
-  });
-}
-contentButtons.forEach(function(btn) {
-  btn.addEventListener('click', function() {
-    if (!state || savingContent || state.content === btn.dataset.content) return;
-    savingContent = true;
-    showSelection();
-    send({cmd:'content.select',content:btn.dataset.content}, 'contentError', null, function() {
-      savingContent = false;
-      showSelection();
-    });
-  });
-});
-
 function render() {
   var el = document.getElementById('status');
   if (!state) { el.textContent = 'サーバに接続できません'; return; }
-  showSelection();
-  renderWater();
-  var water = state.content === 'aquarium' || state.content === 'aquarium-camera';
-  document.getElementById('christmasControls').hidden = water;
-  if (water) {
-    el.textContent = state.content === 'aquarium-camera'
-      ? '漂光・視差　各台のカメラで共通の視点を追跡します。無人時は通常視点に戻ります。'
-      : '漂光・通常　カメラを使わずに6面でアクアリウムを再生します。';
+  var inactive = state.content && state.content !== 'christmas';
+  document.getElementById('christmasControls').hidden = !!inactive;
+  if (inactive) {
+    el.textContent = '現在は漂光を展示中です。クリスマスの操作は展示切替後に有効になります。';
     renderClients();
     return;
   }
@@ -570,22 +446,18 @@ function render() {
 }
 
 function refresh() {
-  if (savingContent) return;
-  var epoch = selectionEpoch;
   fetch('/state', { cache: 'no-store' }).then(function (r) { return r.json(); })
-    .then(function (d) { if (epoch === selectionEpoch) { state = d; render(); } })
+    .then(function (d) { state = d; render(); })
     .catch(function () { /* 次のポーリングで再試行 */ });
 }
 
-var selectionEpoch = 0;
-function send(payload, errId, onOk, done) {
-  if (done) selectionEpoch++;
+function send(payload, errId, onOk) {
+  if (state && state.content && state.content !== 'christmas') return;
   var err = document.getElementById(errId || 'err');
   err.textContent = '';
   fetch('/control', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(6000) : undefined,
     body: JSON.stringify(payload)
   }).then(function (r) {
     return r.json().then(function (d) {
@@ -595,10 +467,8 @@ function send(payload, errId, onOk, done) {
   }).then(function (d) {
     state = d; if (onOk) onOk(); render();
   }).catch(function (e) {
-    err.textContent = e.message === 'save failed' ? '保存できません。サーバのフォルダの書き込み権限と空き容量を確認してください。' :
-      e.message === 'unknown or incomplete content' ? '展示に必要なファイルがサーバにありません。' :
-      '送信できませんでした: ' + e.message;
-  }).then(function(){ if (done) done(); });
+    err.textContent = '送信できませんでした: ' + e.message;
+  });
 }
 
 document.querySelectorAll('button[data-cmd]').forEach(function (btn) {

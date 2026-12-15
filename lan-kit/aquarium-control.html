@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>漂光｜アクアリウム リモコン</title>
+<link rel="stylesheet" href="/remote.css">
+<main>
+<a href="/control">‹ 展示切替へ</a>
+<h1>漂光　アクアリウム</h1>
+<div id="status" role="status">接続中…</div>
+<div id="error" role="alert"></div>
+<p id="inactive" hidden>展示切替で「漂光」を選ぶと操作できます。</p>
+<section id="camera" hidden>
+<h2>ヘッドトラッキング</h2>
+<div class="grid pair">
+<button id="off">視差なし<small>カメラ OFF</small></button>
+<button id="on">視差あり<small>カメラ ON</small></button>
+</div>
+<p>視差ありでは、無人時も検出を続けます。映像の記録・送信は行いません。</p>
+</section>
+  <section id="waterControls" hidden>
+    <h2>漂光　水槽の演出</h2>
+    <div id="waterGroups"></div>
+    <button id="waterWave">光の波を流す<small>左端から右端まで約12秒</small></button>
+    <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
+    <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
+</section>
+<small>展示LAN専用　認証なし　v3.7.0</small>
+</main>
+<script>
+var waterFields = [
+  ['scene','水の色',[['深い青','blue'],['青緑','lagoon'],['夜の海','night']]],
+  ['speed','遊泳速度',[['ゆっくり',.6],['標準',1],['速め',1.4]]],
+  ['glow','クラゲの発光',[['控えめ',.65],['標準',1],['強め',1.4]]],
+  ['density','クラゲの数（6面全体）',[['6匹',6],['12匹',12],['23匹',23]]],
+  ['fish','小魚',[['なし',0],['2匹',2],['5匹',5]]],
+  ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
+  ['gain','視差の強さ',[['弱',.5],['標準',1],['強',1.35]]]
+];
+var waterPanel = document.getElementById('waterControls');
+var waveButton = document.getElementById('waterWave');
+var resetButton = document.getElementById('waterReset');
+function sendWater(payload){exchange(payload);}
+waterFields.forEach(function(field){
+  var group=document.createElement('div');
+  group.id='water-'+field[0];
+  var label=document.createElement('div');
+  label.textContent=field[1];label.className='rowlabel';
+  group.appendChild(label);
+  var row=document.createElement('div');
+  row.className=field[2].length===2?'grid pair':'grid';
+  row.setAttribute('role','group');
+  row.setAttribute('aria-label',field[1]);
+  field[2].forEach(function(choice){
+    var btn=document.createElement('button');
+    btn.textContent=choice[0];
+    btn.onclick=function(){
+      if(state.aquarium[field[0]]!==choice[1])
+        sendWater({cmd:'aquarium.set',key:field[0],value:choice[1]});
+    };
+    row.appendChild(btn);
+  });
+  group.appendChild(row);
+  document.getElementById('waterGroups').appendChild(group);
+});
+waveButton.onclick=function(){sendWater({cmd:'aquarium.wave'});};
+resetButton.onclick=function(){
+  if(confirm('漂光の設定を初期値に戻しますか？ 表示中の展示とクリスマスの設定は変わりません。'))
+    sendWater({cmd:'aquarium.reset'});
+};
+function renderWater(){
+  var settings=state.aquarium;
+  waterPanel.hidden=state.content==='christmas'||!settings;
+  if(waterPanel.hidden)return;
+  waterFields.forEach(function(field){
+    var group=document.getElementById('water-'+field[0]);
+    group.hidden=field[0]==='gain'&&state.content!=='aquarium-camera';
+    group.querySelectorAll('button').forEach(function(btn,i){
+      btn.setAttribute('aria-pressed',String(settings[field[0]]===field[2][i][1]));
+      btn.disabled=savingContent;
+    });
+  });
+  var ms=settings.waveAt-state.now;
+  var running=settings.waveAt>0 && ms>-12000;
+  waveButton.disabled=savingContent||running;
+  waveButton.firstChild.nodeValue=running?(ms>0?'全台で開始準備中':'光の波　残り'+Math.ceil((12000+ms)/1000)+'秒'):'光の波を流す';
+  resetButton.disabled=savingContent;
+}
+const cam=document.getElementById('camera');
+const inactive=document.getElementById('inactive');
+function renderPanel(s,busy){
+  const active=s&&s.aquarium&&['aquarium','aquarium-camera'].includes(s.content);
+  inactive.hidden=!s||!!active;
+  cam.hidden=waterPanel.hidden=!active;
+  if(!active)return;
+  for(const btn of cam.querySelectorAll('button')){
+    const enabled=btn.id==='on';
+    const current=enabled===(s.content==='aquarium-camera');
+    btn.setAttribute('aria-pressed',String(current));
+    btn.disabled=busy||current;
+    btn.onclick=()=>exchange({cmd:'aquarium.camera',enabled});
+  }
+  renderWater();
+}
+</script>
+<script src="/remote.js"></script>
+</html>

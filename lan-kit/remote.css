@@ -1,0 +1,27 @@
+*{box-sizing:border-box}
+body{margin:0;background:#0b1626;color:#eef3fa;font:15px/1.55 -apple-system,"Hiragino Sans",sans-serif}
+main{max-width:560px;margin:auto;padding:22px 16px 46px}
+h1{font-size:22px;line-height:1.4;margin:8px 0 14px}
+h2{font-size:16px;margin:0 0 10px}
+section,nav{padding:16px;margin:14px 0;background:#122238;border:1px solid #263c58;border-radius:14px}
+p,small,.note,.rowlabel{color:#acc1d9;font-size:13px}
+p{margin:8px 0 0}
+#status{font-weight:600;color:#80e4cf}
+#error{color:#ffb1a0}
+button,a{touch-action:manipulation}
+a{color:#91ddec;text-decoration:none;font-size:14px}
+nav a{display:flex;justify-content:space-between;border-top:1px solid #29405b;padding:14px 0;font-size:15px}
+nav a:last-child{padding-bottom:0}
+nav a:after{content:'›'}
+button{font:inherit;cursor:pointer;background:#193856;color:white;border:1px solid #38628a;border-radius:10px;padding:11px 2px;min-height:44px}
+button:disabled{opacity:.6}
+button[aria-pressed=true]{background:#104952;border-color:#69e1d5;color:#bafff3}
+button[aria-pressed=true]::before{content:'✓ '}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.pair{grid-template-columns:repeat(2,1fr)}
+small{display:block;font-size:12px}
+.rowlabel{margin:12px 0 5px}
+#waterControls button{font-size:14px}
+#waterWave,#waterReset{width:100%;margin-top:14px}
+#waterWave{background:linear-gradient(115deg,#075478,#265391)}
+#waterReset{background:transparent}

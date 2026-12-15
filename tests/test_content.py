@@ -35,7 +35,8 @@ class Selection(unittest.TestCase):
         self.kit = Path(tmp.name) / 'kit'
         src = Path(__file__).resolve().parents[1] / 'lan-kit'
         self.kit.mkdir()
-        for name in ('sync-server.py', 'index.html', 'aquarium.html'):
+        for name in ('sync-server.py', 'index.html', 'aquarium.html', 'control.html',
+                     'selector.html', 'aquarium-control.html'):
             shutil.copy(src/name, self.kit)
         shutil.copytree(src/'head', self.kit/'head')
         self.start()
@@ -121,3 +122,39 @@ class Selection(unittest.TestCase):
         state = self.server['ctl_command']({'cmd':'aquarium.reset'})
         self.assertEqual(state['content'], 'aquarium-camera')
         self.assertEqual(state['aquarium']['speed'], 1)
+
+    def test_remote_pages(self):
+        for route, marker in [('', 'id="choices"'), ('/aquarium', 'id="waterControls"'),
+                              ('/christmas', 'id="christmasControls"')]:
+            req = Request('/control'+route+'?test=1')
+            self.server['handle_get'](req)
+            self.assertEqual(req.code, 200)
+            self.assertEqual(req.response['Cache-Control'], 'no-store')
+            self.assertIn(marker.encode(), req.wfile.getvalue())
+            self.assertEqual(self.server['ctl_snapshot']()['content'], 'christmas')
+
+    def test_camera_independent_of_selector(self):
+        def send(**data):
+            return self.server['ctl_command'](data)['content']
+        with self.assertRaises(ValueError):
+            send(cmd='aquarium.camera', enabled=True)
+        with self.assertRaises(ValueError):
+            send(cmd='exhibition.select', content='aquarium-camera')
+        self.assertEqual(send(cmd='exhibition.select', content='aquarium'), 'aquarium')
+        self.assertEqual(send(cmd='aquarium.camera', enabled=True), 'aquarium-camera')
+        self.assertEqual(send(cmd='exhibition.select', content='christmas'), 'christmas')
+        self.start()
+        self.assertEqual(send(cmd='exhibition.select', content='aquarium'), 'aquarium-camera')
+        self.assertEqual(send(cmd='aquarium.camera', enabled=False), 'aquarium')
+        self.start()
+        self.assertFalse(self.server['ctl_snapshot']()['camera'])
+
+    def test_legacy_camera_and_diagnostics(self):
+        (self.kit/'content.json').write_text('{"content":"aquarium-camera","aquarium":{"fish":2}}')
+        self.start()
+        self.assertTrue(self.server['ctl_snapshot']()['camera'])
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['fish'], 2)
+        self.server['client_log_store'](dict(type='heartbeat', panel=2,
+            clapOnlyCount=3, thumpCount=7, clapCount=10))
+        info = self.server['ctl_snapshot']()['clients']['2']
+        self.assertEqual((info['clapOnlyCount'], info['thumpCount']), (3,7))

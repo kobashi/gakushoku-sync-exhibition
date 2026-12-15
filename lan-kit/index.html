@@ -4793,7 +4793,8 @@ function makeInteractive(env) {
    * 「候補」を、mean>70 の立ち上がりエッジで 1 回と数え、弾かれた
    * 理由別 (ガード窓中 / 不応期 / 立ち上がり不足 / 平坦度不足) に
    * 数える。1 回の拍手は複数ティックにまたがるためエッジで数える。
-   * 検出成功は既存の clapSeq 側で数える。判定条件・順序は従来どおり
+   * 検出成功の回数は tryLocalClap 側で st.count に数える (枠内・
+   * 拍手のみ)。判定条件・順序は従来どおり
    * で、カウンタ追加による検出挙動の変更はない。 */
   function clapDiag(st) {
     if (!st.diag) st.diag = { guard: 0, refractory: 0, rise: 0, flat: 0 };
@@ -4830,6 +4831,41 @@ function makeInteractive(env) {
     return false;
   }
 
+  /* ---------- 低音衝撃音の検出 (机を叩く音・足音などの生活音) ----------
+   * 拍手 (高域) とは別に、低域 (50-500Hz) の平均が急上昇したら
+   * トリガーする。机を叩く音や足音は低域にエネルギーが寄る衝撃音
+   * で、自台のベル / オルゴール (C6 以上の高音) やパッド (緩やかな
+   * 立ち上がり) とは帯域・立ち上がりの速さで区別できる。
+   * しきい値は実機調整前提の初期値: analyser 既定
+   * (minDecibels -100 / maxDecibels -30) で、静かな学食の低域平均は
+   * 概ね 40-70 程度と見込み、平均 > 90 かつ直前ティック (66ms)
+   * からの立ち上がり > 25 を衝撃とみなす。学食のざわめきで低域の
+   * 背景が持ち上がっている場合は平均条件が緩くなるため、立ち
+   * 上がり条件が主の判定になる。実機の診断回数を見て調整すること。
+   * st: {prevMean, lastThump, count}。guardUntil / lastClap は
+   * 拍手側 (clapSt) の値を渡す: 自台発音直後のガード窓は拍手と
+   * 同じく尊重し、拍手検出後 300ms 以内は二重発動を避けて抑止
+   * する。不応期は足音の連続で連発しないよう 600ms。 */
+  function thumpAnalyze(bins, st, nowMs, guardUntil, lastClapAt) {
+    var n = bins.length;
+    if (!n) return false;
+    var binHz = 22050 / n;
+    var lo = Math.floor(50 / binHz), hi = Math.min(n - 1, Math.floor(500 / binHz));
+    var sum = 0, cnt = 0, i;
+    for (i = lo; i <= hi; i++) { sum += bins[i]; cnt++; }
+    var mean = cnt ? sum / cnt : 0;
+    var prev = st.prevMean || 0;
+    st.prevMean = mean;
+    if (nowMs < (guardUntil || 0)) return false;
+    if (nowMs - (lastClapAt || -9000000) < 300) return false;
+    if (nowMs - (st.lastThump || -9000000) < 600) return false;
+    if (mean > 90 && mean - prev > 25) {
+      st.lastThump = nowMs;
+      return true;
+    }
+    return false;
+  }
+
   /* ---------- センサー (カメラ差分 / マイク) ---------- */
   var STUB = (typeof window !== 'undefined' && window.__senseStub) ? window.__senseStub : null;
   var sensor = {
@@ -4839,8 +4875,9 @@ function makeInteractive(env) {
     stream: null, video: null, analyser: null, audioSrc: null,
     mcan: null, mctx: null, prevLuma: null,
     freqBuf: null, timeBuf: null,
-    clapSt: { prevMean: 0, lastClap: 0, guardUntil: 0,
+    clapSt: { prevMean: 0, lastClap: 0, guardUntil: 0, count: 0,
       diag: { guard: 0, refractory: 0, rise: 0, flat: 0 } },
+    thumpSt: { prevMean: 0, lastThump: 0, count: 0 },
     tickTimer: null
   };
   var MW = 64, MH = 48;
@@ -4899,6 +4936,22 @@ function makeInteractive(env) {
     micHpLastCost = micHpCost(level);
     micHp -= micHpLastCost;
     if (micHp <= 0) micHpLocked = true;
+    sensor.clapSt.count++;   // 拍手のみの枠内回数 (診断表示用)
+    sensor.clapSeq++;
+    sensor.clapAt = now;
+    onLocalClap();
+    return true;
+  }
+  // 低音トリガー (机を叩く音・足音など) の発動。反応と他台への
+  // 伝播は拍手と同一 (フラッシュ + 和音、/sense の clapSeq を進める)。
+  // HP は拍手と共有し、消費は拍手の半分 (足音など頻度が高いため)。
+  // ロックアウト中は拍手と同様に無反応。
+  function tryLocalThump(level, now) {
+    if (!micHpResponsive()) return false;
+    micHpLastCost = micHpCost(level) / 2;
+    micHp -= micHpLastCost;
+    if (micHp <= 0) micHpLocked = true;
+    sensor.thumpSt.count++;
     sensor.clapSeq++;
     sensor.clapAt = now;
     onLocalClap();
@@ -4952,10 +5005,12 @@ function makeInteractive(env) {
       micHpLocked: !!micHpLocked,
       micLevel: Math.round(sensor.level * 1000) / 1000,
       clapCount: sensor.clapSeq,
+      clapOnlyCount: sensor.clapSt.count,
       clapGuardCount: diag.guard,
       clapRefractoryCount: diag.refractory,
       clapRiseCount: diag.rise,
       clapFlatCount: diag.flat,
+      thumpCount: sensor.thumpSt.count,
       micStatus: sensorState + ' track:' + trackState + '/' + trackMuted +
         ' ctx:' + ctxState + ' analyser:' + (sensor.analyser ? 'on' : 'off') +
         procState
@@ -5108,9 +5163,14 @@ function makeInteractive(env) {
       }
       sensor.level = clamp(Math.sqrt(s / (sensor.timeBuf.length / 4)) * 3.2, 0, 1);
       sensor.analyser.getByteFrequencyData(sensor.freqBuf);
-      if (clapAnalyze(sensor.freqBuf, sensor.clapSt, now)) {
-        tryLocalClap(sensor.level, now);
-      }
+      // 拍手を優先する。同一ティックで拍手が検出されたら低音
+      // トリガーは発動しない (thumpAnalyze 側でも拍手後 300ms は
+      // 抑止するが、prevMean 更新のため毎ティック呼ぶ)
+      var clapped = clapAnalyze(sensor.freqBuf, sensor.clapSt, now);
+      var thumped = thumpAnalyze(sensor.freqBuf, sensor.thumpSt, now,
+        sensor.clapSt.guardUntil, sensor.clapSt.lastClap);
+      if (clapped) tryLocalClap(sensor.level, now);
+      else if (thumped) tryLocalThump(sensor.level, now);
     }
   }
 
@@ -5623,9 +5683,12 @@ function makeInteractive(env) {
       sensorStart(); senseStart(); audioStart();
       E = [0, 0, 0, 0, 0, 0]; waves = []; flashes = [];
       micHpReset(t);
-      // 拍手診断カウンタは枠ごとに数え直す。clapSeq (検出成功) は
-      // 台間連携 /sense の通し番号なのでリセットしない
+      // 拍手診断カウンタは枠ごとに数え直す。clapSeq は台間連携
+      // /sense の通し番号 (低音トリガー分も含む) なのでリセット
+      // しない。表示用の拍手のみ回数と低音回数は枠ごとに数え直す
       sensor.clapSt.diag = { guard: 0, refractory: 0, rise: 0, flat: 0 };
+      sensor.clapSt.count = 0;
+      sensor.thumpSt.count = 0;
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
       lastPatStep = null; climaxRungFor = {};
       ambientTickSeen = -1; padChordIdx = -1;
@@ -6466,6 +6529,10 @@ function makeInteractive(env) {
       mbDecay: MB_DECAY,
       mbTimbre: MB_TIMBRE,
       clapAnalyze: clapAnalyze,
+      thumpAnalyze: thumpAnalyze,
+      tryLocalThump: tryLocalThump,
+      tryLocalClap: tryLocalClap,
+      sensorState: function () { return sensor; },
       micHpState: micHpState,
       micDiagnostics: micDiagnostics,
       micHpCost: micHpCost,
@@ -6649,7 +6716,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.4.7';
+  var PAGE_VERSION = '3.5.1';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
@@ -6691,10 +6758,12 @@ function makeInteractive(env) {
         payload.micHpLocked = diag.micHpLocked;
         payload.micLevel = diag.micLevel;
         payload.clapCount = diag.clapCount;
+        payload.clapOnlyCount = diag.clapOnlyCount;
         payload.clapGuardCount = diag.clapGuardCount;
         payload.clapRefractoryCount = diag.clapRefractoryCount;
         payload.clapRiseCount = diag.clapRiseCount;
         payload.clapFlatCount = diag.clapFlatCount;
+        payload.thumpCount = diag.thumpCount;
         payload.micStatus = diag.micStatus;
       }
       var body = JSON.stringify(payload);
