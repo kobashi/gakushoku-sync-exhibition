@@ -299,28 +299,98 @@ function oval(c,x,y,w,h,color,angle=0){
 function stroke(c,path,color,w){
  c.strokeStyle=color;c.lineWidth=w;c.stroke(new Path2D(path));
 }
+// Both flanks share a skin. Fins are separate surfaces with their own rays.
 const fish=texture(512,256,c=>{
- for(const sign of [-1,1]){
-   for(let i=0;i<29;i++){
-     const y=128+sign*i*2.8;
-     stroke(c,'M 150 128 Q 98 128 '+(62-i*1.45)+' '+y,'#8ce3ec66',2.8);
-     stroke(c,'M 220 128 L '+(140+i*3)+' '+(128+sign*(51+i*.84)),'#77c5d972',3);
-   }
- }
- const g=c.createLinearGradient(0,73,0,179);
- ['#072641','#13708d','#60eaf4','#204563','#cdeef2','#336787'].forEach((s,i)=>g.addColorStop(i/5,s));
- c.fillStyle=g;c.fill(new Path2D('M90 128 Q340 10 488 126 Q360 229 90 128'));
- for(let i=0;i<520;i++){
-   const x=160+rand()*260;
-   oval(c,x,126+(rand()-.5)*60,2,1.3,'#dcffff40');
- }
- stroke(c,'M146 126 Q290 101 422 117','#93fcffda',6);
- stroke(c,'M383 99 Q354 132 392 156','#183b4b',4);
- oval(c,426,120,18,18,'#b6eff8');oval(c,428,120,13,14,'#031d32');oval(c,433,113,5,5,'white');
- oval(c,321,143,50,11,'#32819bab',-.28);
+ const g=c.createLinearGradient(0,0,0,256);
+ ['#082440','#187c99','#73e8ef','#235775','#ddf6ef','#659aaa'].forEach((s,i)=>g.addColorStop(i/5,s));
+ c.fillStyle=g;c.fillRect(0,0,512,256);
+ for(let i=0;i<520;i++)oval(c,rand()*365,20+rand()*198,2,3,'#dcffff49');
+ stroke(c,'M0 125 Q220 72 376 110','#93fcffcd',7);
+ stroke(c,'M390 45 Q335 124 392 204','#183b4b',5);
+ stroke(c,'M394 46 Q342 124 396 199','#96efef',3);
+ stroke(c,'M461 139 Q487 143 512 127','#173348',5);
+ oval(c,430,101,22,49,'#b6eff8');oval(c,432,101,17,37,'#031d32');oval(c,438,88,6,12,'white');
 });
-// Smooth transitions between mip levels as fish move through the focal plane.
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+const fishGrid=mesh(24,14,6);
+const swimmer=program(body+`
+uniform float face,effort,yaw,finPhase;
+varying vec2 uv;
+varying float fin,shine;
+float bend(float s){
+ // s increases towards the tail. The head stays steady during propulsion.
+ return (.12+.61*effort)*smoothstep(.0,.99,s)*sin(phase-3.9*s);
+}
+void main(){
+ float u=a.x,v=a.y,part=a.z;
+ float x=mix(-.56,.94,u),y=0.,z=0.;
+ float ray=2.*v-1.;
+ fin=part;uv=a.xy;shine=1.;
+ if(part<.5){
+   float arc=6.283185*v;
+   float h=.037*(1.-u)+.22*sqrt(max(0.,4.*u*(1.-u)))*smoothstep(0.,.53,u);
+   y=h*sin(arc);z=.66*h*cos(arc);
+   uv.y=.5+.5*sin(arc);
+   shine=.81+.19*abs(cos(arc));
+ }else if(part<1.5){
+   // Forked vertical caudal fin. Both lobes follow the same horizontal beat.
+   float tip=abs(ray);
+   x=-.54-u*(.245+.22*tip*tip);
+   y=ray*(.032+.218*u*(1.42-.42*u));
+ }else if(part<3.5){
+   float side=part<2.5?-1.:1.;
+   float height=side<0.?.157:.087;
+   float taper=(1.-v)*(1.-v);
+   x=(side<0.?.34:.012)-.335*v-u*(.075+.097*taper);
+   y=side*((side<0.?.202:.142)-.095*v+u*(.036+height*taper));
+ }else if(part<5.5){
+   // Pectoral fins hinge just behind the gills. Spread to brake, tuck on a burst.
+   float side=part<4.5?-1.:1.;
+   float stroke=finPhase-.78*u+side*.22;
+   float spread=.27+.38*(1.-effort)+.22*sin(stroke);
+   float reach=u*(.328-.083*ray*ray);
+   x=.48-.024*ray-reach*cos(spread);
+   y=.043+.026*ray+reach*(.22+.21*cos(stroke)+.185*ray);
+   z=side*(.127+reach*sin(spread));
+ }else{
+   // Paired pelvic fins seen in profile.
+   x=.18-.16*u-.095*v;y=.185+.102*u-.052*v;
+ }
+ // Integrate unit tangents from the shoulder, preserving spine length in XZ.
+ float s=clamp((.46-x)/1.02,0.,1.);
+ vec2 spine=vec2(max(x,.46),0.);
+ for(int j=0;j<6;j++){
+   float b=bend(s*(float(j)+.5)/6.);
+   spine-=vec2(cos(b),sin(b))*(s*1.02/6.);
+ }
+ float b=bend(s);
+ if(x<-.56){
+   float lag=(-.56-x)*2.7;
+   b=(.12+.61*effort)*sin(phase-3.9-lag*.5);
+   spine+=(x+.56)*vec2(cos(b),sin(b));
+ }
+ spine+=z*vec2(-sin(b),cos(b));
+ float c=sqrt(max(0.,1.-yaw*yaw));
+ float facing=c*cos(b)-yaw*sin(b);
+ shine*=.75+.25*abs(facing);
+ gl_Position=project(vec2(face*(c*spine.x-yaw*spine.y),y));
+ gl_Position.z=-.75*(yaw*spine.x+c*spine.y);
+}`,`
+uniform sampler2D tex;
+uniform float depthFade,haze;
+varying vec2 uv;
+varying float fin,shine;
+void main(){
+ vec4 skin=texture2D(tex,uv,depthFade*1.25);
+ if(fin>.5){
+   float rib=pow(.5+.5*cos(uv.y*6.283185*(fin<1.5?12.:8.)),4.);
+   float edge=smoothstep(.9,1.,uv.x);
+   skin=vec4(mix(vec3(.16,.54,.68),vec3(.83,1.,1.),.22+.51*rib+.23*edge),
+             .62+.21*rib+.12*edge);
+ }
+ vec3 absorption=exp(-haze*vec3(2.8,1.15,.56));
+ gl_FragColor=skin*vec4(shine*absorption,1.-.51*haze);
+}`);
 // Ventral view through glass. The shell lies behind the mantle and the muscular foot.
 const snail=texture(512,512,c=>{
  c.lineCap='round';
@@ -375,39 +445,25 @@ const snail=texture(512,512,c=>{
  oval(c,256,138,20,10,'#472d28');
  stroke(c,'M235 150 Q256 165 276 150','#fadeaa',4);
 });
-const strip=mesh(12,28),fishGrid=mesh(28,10);
+const strip=mesh(12,28);
 const animal=program(body+`
-varying vec2 uv;uniform float face,effort,yaw;
+varying vec2 uv;
 void main(){
  uv=a.xy;
  vec2 p=uv*2.-1.;
- if(face!=0.){
-   float tail=pow(1.-uv.x,3.);
-   // Tilt the flank towards the viewer. Keep a rounded cross section at steep angles.
-   float girth=.17*max(0.,1.-p.x*p.x)*max(0.,1.-4.*p.y*p.y);
-   float sweep=tail*(.06+.19*effort)*sin(phase-uv.x*4.);
-   p.x=face*(p.x*sqrt(1.-yaw*yaw)+(girth+sweep)*yaw);
-   p.y=p.y*.5+tail*(.045+.21*effort)*sin(phase-uv.x*4.);
-   p.y+=.038*effort*sin(phase-uv.x*5.)*(1.-uv.x);
- }else{
-   float foot=smoothstep(.29,.43,uv.y);
-   p.x+=.13*sin(phase+sign(p.x)*1.7)*max(0.,.38-uv.y);
-   p.y+=.015*sin(uv.y*39.+phase*3.)*foot;
- }
+ float foot=smoothstep(.29,.43,uv.y);
+ p.x+=.13*sin(phase+sign(p.x)*1.7)*max(0.,.38-uv.y);
+ p.y+=.015*sin(uv.y*39.+phase*3.)*foot;
  gl_Position=project(p);
 }`,`
-varying vec2 uv;uniform sampler2D tex;uniform float depthFade,haze,heading,solePhase;
+varying vec2 uv;uniform sampler2D tex;uniform float solePhase;
 void main(){
- vec4 c=texture2D(tex,uv,depthFade*1.25);
- vec3 absorption=exp(-haze*vec3(2.8,1.15,.56));
- float light=1.+.35*heading*(uv.x-.38);
- if(solePhase>=0.){
-   vec2 sole=(uv-vec2(.5,.591))*vec2(6.7,3.65);
-   float contact=1.-smoothstep(.68,1.,dot(sole,sole));
-   float ripple=sin(uv.y*46.+solePhase*3.+sole.x*sole.x);
-   c.rgb*=1.+contact*(.13*ripple+.055*sin(uv.y*131.));
- }
- gl_FragColor=c*vec4(vec3(.73,.92,1.)*absorption*light,.94-.51*haze);
+ vec4 c=texture2D(tex,uv);
+ vec2 sole=(uv-vec2(.5,.591))*vec2(6.7,3.65);
+ float contact=1.-smoothstep(.68,1.,dot(sole,sole));
+ float ripple=sin(uv.y*46.+solePhase*3.+sole.x*sole.x);
+ c.rgb*=1.+contact*(.13*ripple+.055*sin(uv.y*131.));
+ gl_FragColor=c*vec4(.73,.92,1.,.94);
 }`);
 const dust=program(`
 attribute vec3 a;uniform float span,scale;uniform vec2 view,move;uniform vec4 eye;
@@ -691,7 +747,7 @@ function buildReef(layer){
 const reefs=[0,1,2].map(buildReef);
 function drawReef(layer,view,eye,light,flow){
  gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);
- if(layer===reefs[0])gl.clear(gl.DEPTH_BUFFER_BIT);
+ gl.clear(gl.DEPTH_BUFFER_BIT);
  reefShader('view',view,'eye',eye,'light',light,'flow',flow);
  gl.bindBuffer(gl.ARRAY_BUFFER,layer.buffer);
  gl.enableVertexAttribArray(1);
@@ -732,9 +788,11 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
      if(!visible(x,1.2*r))continue;
      gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
      fish();
-     animal('view',view,'center',[x,y],'radius',r,'rot',[cos(angle),sin(angle)],
-            'phase',phase,'solePhase',-1,'face',dir,'yaw',yaw,'heading',yaw,'effort',effort,
+     gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
+     swimmer('view',view,'center',[x,y],'radius',r,'rot',[cos(angle),sin(angle)],
+            'phase',phase,'finPhase',mod(5.1*t+i*2,TAU),'face',dir,'yaw',yaw,'effort',effort,
             'depthFade',focus,'haze',depth);fishGrid();
+     gl.disable(gl.DEPTH_TEST);
      continue;
    }
    if(!visible(x,5*r))continue;
@@ -764,7 +822,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    const angle=Math.atan2(.126*cos(a),.169*sin(a));
    const crawl=mod(t*.68+pos,TAU);
    animal('view',view,'center',[x,y],'radius',.098,'rot',[cos(angle),sin(angle)],
-          'phase',crawl,'solePhase',crawl,'face',0,'depthFade',0,'heading',0,'haze',0);strip();
+          'phase',crawl,'solePhase',crawl);strip();
  }
 }
 let offset=0,rtt=null;
