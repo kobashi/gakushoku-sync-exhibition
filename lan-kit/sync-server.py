@@ -512,7 +512,8 @@ def _client_log_append(rec):
 
 CLIENT_DIAG_KEYS = ("micHp", "micHpLocked", "micLevel", "clapCount",
                     "clapGuardCount", "clapRefractoryCount",
-                    "clapRiseCount", "clapFlatCount", "micStatus")
+                    "clapRiseCount", "clapFlatCount", "thumpCount",
+                    "micStatus")
 
 
 def _client_diagnostics(data):
@@ -541,7 +542,7 @@ def _client_diagnostics(data):
             raise ValueError("bad micLevel")
         diag["micLevel"] = float(v)
     for key in ("clapCount", "clapGuardCount", "clapRefractoryCount",
-                "clapRiseCount", "clapFlatCount"):
+                "clapRiseCount", "clapFlatCount", "thumpCount"):
         if key in data:
             v = data.get(key)
             if not isinstance(v, int_types) or isinstance(v, bool) \
