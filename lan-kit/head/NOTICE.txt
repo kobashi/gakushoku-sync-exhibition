@@ -1,0 +1,3 @@
+pico.js: https://github.com/tehnokv/picojs (MIT, Nenad Markus)
+facefinder: https://github.com/nenadmarkus/pico/blob/c2e81f9d23cc11d1a612fd21e4f9de0921a5d0d9/rnt/cascades/facefinder (MIT)
+See LICENSE. No external requests are needed at runtime.

@@ -1,0 +1,74 @@
+"""Run with python3 -m unittest discover -s tests. No device or server needed."""
+import io
+import json
+import runpy
+import unittest
+from pathlib import Path
+
+server = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'lan-kit/sync-server.py'))
+
+
+class Tracking(unittest.TestCase):
+    def setUp(self):
+        self.view = server['Viewpoint']()
+        self.now = 100000
+
+    def frame(self, sizes):
+        for panel in range(1, 7):
+            size = sizes.get(panel)
+            face = [panel-.5, 0, size] if size else None
+            result = self.view.update(self.now, panel, face)
+            self.now += 17
+        return result['eye']
+
+    def test_six_cameras(self):
+        for _ in range(25):
+            eye = self.frame({i: .08+i*.03 for i in range(1, 7)})
+        self.assertEqual(self.view.owner, 6)
+        self.assertAlmostEqual(eye[0], 5.5, delta=.05)
+        for _ in range(10):
+            self.frame({5: .28, 6: .26})
+        self.assertEqual(self.view.owner, 6)
+
+    def test_one_spike_cannot_steal_focus(self):
+        for _ in range(10):
+            self.frame({1: .25})
+        self.frame({1: .25, 4: .52})
+        for _ in range(5):
+            self.frame({1: .25})
+            self.assertEqual(self.view.owner, 1)
+
+    def test_dropout_and_recovery(self):
+        for _ in range(20):
+            self.frame({2: .25})
+        for _ in range(5):
+            self.assertGreater(self.frame({})[3], .95)
+        for _ in range(35):
+            eye = self.frame({})
+        self.assertEqual(eye, [3., 0., 0., 0.])
+        self.assertFalse(self.view.seen)
+
+    def test_smooth_handover(self):
+        for _ in range(15):
+            previous = self.frame({2: .2})
+        for _ in range(24):
+            eye = self.frame({2: .2, 5: .32})
+            self.assertLess(abs(eye[0]-previous[0]), .32)
+            previous = eye
+        self.assertEqual(self.view.owner, 5)
+        self.assertAlmostEqual(eye[0], 4.5, delta=.05)
+
+    def test_reject_bad_observations(self):
+        class Stub:
+            def send_response(self, code): self.code = code
+            def send_header(self, *args): pass
+            def end_headers(self): pass
+        for data in [dict(panel=0, face=None), dict(panel=1, face=[0,0,2]),
+                     dict(panel=3, face=[0, float('nan'), .1]),
+                     dict(panel=4, face=None, extra='unexpected')]:
+            req = Stub()
+            raw = json.dumps(data).encode()
+            req.headers = {'Content-Length': len(raw)}
+            req.rfile, req.wfile = io.BytesIO(raw), io.BytesIO()
+            server['handle_view'](req)
+            self.assertEqual(req.code, 400)

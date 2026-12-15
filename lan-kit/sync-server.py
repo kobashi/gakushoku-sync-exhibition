@@ -817,7 +817,92 @@ def _send_json(handler, code, obj):
     handler.wfile.write(body)
 
 
+# Aquarium only. Coordinates in panel pitches, relative to the glass.
+# Clients submit one locally confirmed candidate. No image or persistent ID.
+class Viewpoint(object):
+    def __init__(self):
+        self.seen = {}
+        self.owner = None
+        self.last = 0
+        self.since = 0
+        self.challenger = None
+        self.tick = 0
+        self.eye = [3., 0., 0., 0.]
+
+    def update(self, now, panel, face):
+        if now < self.tick or now - self.tick > 3000:
+            self.__init__()
+        dt = min(150, now - self.tick)
+        self.tick = now
+        if face:
+            self.seen[panel] = (now, face)
+        self.seen = dict((k, v) for k, v in self.seen.items() if now-v[0] < 380)
+        if self.seen:
+            best = max(self.seen, key=lambda k: self.seen[k][1][2])
+            active = self.seen.get(self.owner)
+            # Preserve the current camera during ties or a momentary occlusion.
+            if self.owner is None:
+                self.owner = best
+            elif best != self.owner and (not active or self.seen[best][1][2] > active[1][2]*1.15):
+                if best != self.challenger:
+                    self.since, self.challenger = now, best
+                elif (now-self.since >= (180 if active else 100)
+                      and self.seen[best][0] > self.since):
+                    self.owner, self.challenger = best, None
+            else:
+                self.challenger = None
+        else:
+            self.challenger = None
+        if self.owner in self.seen:
+            self.last, target = self.seen[self.owner]
+            if self.eye[3] < .01:
+                self.eye[:3] = target
+            for i, dead in enumerate((.022, .018, .008)):
+                diff = target[i] - self.eye[i]
+                if abs(diff) > dead:
+                    limit = dt * (.003 if i != 2 else .00045)
+                    self.eye[i] += max(-limit, min(limit, diff*dt/(118.+dt)))
+        elif now-self.last > 700:
+            self.owner = None
+        strength = float(self.owner is not None)
+        self.eye[3] += (strength-self.eye[3])*dt/((225. if strength else 530.)+dt)
+        if not strength and self.eye[3] < .005:
+            self.eye = [3., 0., 0., 0.]
+        return {"now": now, "eye": list(self.eye)}
+
+
+VIEW = Viewpoint()
+VIEW_LOCK = threading.Lock()
+
+
+def handle_view(handler):
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+        if not 0 < length <= 256:
+            raise ValueError()
+        data = json.loads(handler.rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict) or set(data) != set(("panel", "face")):
+            raise ValueError()
+        panel, face = data["panel"], data["face"]
+        if type(panel) is not int or panel not in range(1, 7):
+            raise ValueError()
+        if face is not None:
+            if not isinstance(face, list) or len(face) != 3 or not all(
+                    _is_number(x) and lo <= x <= hi for x, lo, hi in
+                    zip(face, (-2, -1, .04), (2, 1, 1))):
+                raise ValueError()
+            face[0] += panel - .5
+    except (TypeError, ValueError, OverflowError):
+        _send_json(handler, 400, {"error": "bad observation"})
+        return
+    with VIEW_LOCK:
+        snap = VIEW.update(int(time.time()*1000), panel, face)
+    _send_json(handler, 200, snap)
+
+
 def handle_post(handler):
+    if handler.path == "/aquarium-view":
+        return handle_view(handler)
     if handler.path.startswith("/clientlog"):
         try:
             length = int(handler.headers.get("Content-Length") or 0)
@@ -975,7 +1060,7 @@ def log_filtered(handler, fmt, args):
     except Exception:
         msg = str(fmt)
     if "/time" not in msg and "/sense" not in msg and "/state" not in msg \
-            and "/clientlog" not in msg:
+            and "/clientlog" not in msg and "/aquarium-view" not in msg:
         _log("%s %s" % (handler.client_address[0], msg))
 
 
