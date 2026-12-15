@@ -269,3 +269,49 @@ class Selection(unittest.TestCase):
             self.assertEqual(debug()['faces']['4'], [3.5, -.7, .08])
         with patch('time.time', return_value=1001):
             self.assertFalse(debug()['boxes'])
+
+    def test_roi_persistence_and_input_limits(self):
+        self.select('aquarium-camera')
+        command = self.server['ctl_command']
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['roi1'], [0,100,384])
+        command(dict(cmd='aquarium.set',key='roiAll',value=[0,50,512]))
+        command(dict(cmd='aquarium.set',key='roi3',value=[25,75,640]))
+        for invalid in [[0,15,512], [90,20,640], [-1,50,384], [0,105,640],
+                        [True,75,384], [0,50,700], [], None, 'bad']:
+            with self.assertRaises(ValueError):
+                command(dict(cmd='aquarium.set',key='roi1',value=invalid))
+        self.start()
+        saved = self.server['ctl_snapshot']()['aquarium']
+        self.assertEqual(saved['roi3'], [25,75,640])
+        self.assertEqual(saved['roi6'], [0,50,512])
+
+    def test_input_preview_requires_active_debug_and_expires(self):
+        def preview(n):
+            return self.server['ctl_command'](dict(cmd='aquarium.preview',panel=n))['previewPanel']
+        debug = self.server['aquarium_debug']
+        snapshot = self.server['ctl_snapshot']
+        self.select('aquarium')
+        with patch('time.time',return_value=1000):
+            debug()
+            with self.assertRaises(ValueError):
+                preview(2)
+            self.select('aquarium-camera')
+            for bad in [7, -1, True, '2']:
+                with self.assertRaises(ValueError):
+                    preview(bad)
+            self.assertEqual(preview(2),2)
+            self.assertEqual(preview(3),3)
+            self.assertNotIn('preview', (self.kit/'content.json').read_text())
+        with patch('time.time',return_value=1004):
+            self.assertEqual(snapshot()['previewPanel'],0)
+            debug()
+            self.assertEqual(snapshot()['previewPanel'],0)
+            self.assertEqual(preview(6),6)
+        for now in range(1005,1065):
+            with patch('time.time',return_value=now):
+                debug()
+                self.assertEqual(snapshot()['previewPanel'],6 if now<1064 else 0)
+        with patch('time.time',return_value=1065):
+            self.assertEqual(preview(1),1)
+            self.select('christmas')
+            self.assertEqual(snapshot()['previewPanel'],0)

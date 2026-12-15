@@ -51,6 +51,19 @@
 <p>本体を上に向けたら＋、下に向けたら−。操作すると保存されます。黄色の破線は水平の目安です。</p>
 <p>カメラの向きは手で調整します。立つと顔が切れる場合は本体を少し上に向け、着席時と立位の両方で確認してください。</p>
 </fieldset>
+<fieldset id="inputControls" style="margin:14px 0;border:1px solid #41607d;border-radius:10px">
+<legend>検出範囲とモデル入力</legend>
+<p id="inputSize"></p>
+<button id="previewInput" style="width:100%;margin-top:8px">iMacに入力画像を表示</button>
+<p>上の「対象」で1台を選択してください。画像はそのiMac上で周囲の人にも見えます。60秒後に自動停止します。リモコンには送信されません。</p>
+<div class="grid"><button id="entire">全体</button><button id="upper">上半分</button><button id="central">中央半分</button></div>
+<label style="display:block">上端 <span id="topPct"></span><input id="roiTop" type="range" min="0" max="75" style="width:100%;padding:0;height:24px"></label>
+<label style="display:block">下端 <span id="bottomPct"></span><input id="roiBottom" type="range" min="25" max="100" style="width:100%;padding:0;height:24px"></label>
+<label>処理幅 <select id="roiWidth"><option>384</option><option>512</option><option>640</option></select> px</label>
+<p id="roiNote"></p>
+<button id="applyROI" style="width:100%;margin-top:8px">範囲を適用</button>
+<p>青い帯が検出範囲です。上下に顔全体が収まる余白を確保してください。入力幅はカメラの実効幅が上限です。</p>
+</fieldset>
 <div id="stations"></div>
 <p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
 <p>「顔」は直近5秒の顔候補あり／処理回数です。0/0は入力待ちです。各カードのYuNet／picoは実際の検出方式です。YuNetの起動に失敗するとpicoに切り替わります。距離は顔の幅16cm・水平画角60°を仮定した目安です。顔の大きさや画角で誤差が出ます。カメラ画像は送信しません。</p>
@@ -173,8 +186,58 @@ function reflectPitch(){
  pitch.value=mixed?0:value;
  degrees.textContent=mixed?'台ごとに設定中':angleText(value);
 }
+const roiTop=document.getElementById('roiTop'),roiBottom=document.getElementById('roiBottom');
+const roiWidth=document.getElementById('roiWidth'),applyROI=document.getElementById('applyROI');
+const previewInput=document.getElementById('previewInput'),inputSize=document.getElementById('inputSize');
+const inputControls=document.getElementById('inputControls');
+let roiSaved='',edited=false;
+function regionValues(){return [+roiTop.value,+roiBottom.value,+roiWidth.value]}
+function roiLabels(){
+ document.getElementById('topPct').textContent=roiTop.value+'%';
+ document.getElementById('bottomPct').textContent=roiBottom.value+'%';
+ const settings=state?.aquarium;
+ const mixed=!chosen&&settings&&cards.some((_,i)=>String(settings['roi'+(i+1)])!==String(settings.roi1));
+ document.getElementById('roiNote').textContent=edited?'未適用。青い帯は変更案です。':mixed?'各台で異なる設定です。1台を選んで確認できます。':'設定は再起動後も維持されます。';
+ applyROI.textContent=(chosen?chosen+'台目':'全6台')+'に適用';
+}
+function reflectInput(){
+ const settings=state?.aquarium;
+ inputControls.disabled=savingContent||!settings?.roi1;
+ if(!settings?.roi1)return;
+ const current=settings['roi'+(chosen||1)],key=chosen+':'+current;
+ if(roiSaved!==key){
+   roiSaved=key;edited=false;
+   [roiTop.value,roiBottom.value,roiWidth.value]=current;
+ }
+ roiLabels();
+ const running=state.previewPanel;
+ previewInput.disabled=!running&&(!chosen||state.content!=='aquarium-camera'||!lastDiag);
+ previewInput.textContent=running?running+'台目の表示を停止':chosen?chosen+'台目に入力画像を表示':'プレビューする台を選択';
+}
+function editRegion(){
+ edited=true;roiLabels();showDebug(lastDiag);
+}
+roiTop.oninput=()=>{roiBottom.value=Math.max(+roiBottom.value,+roiTop.value+25);editRegion()};
+roiBottom.oninput=()=>{roiTop.value=Math.min(+roiTop.value,+roiBottom.value-25);editRegion()};
+roiWidth.onchange=editRegion;
+for(const [id,a,b] of [['entire',0,100],['upper',0,50],['central',25,75]]){
+ document.getElementById(id).onclick=()=>{roiTop.value=a;roiBottom.value=b;editRegion()};
+}
+applyROI.onclick=async()=>{
+ const key='roi'+(chosen||'All');
+ const value=regionValues();
+ await exchange({cmd:'aquarium.set',key,value});
+ roiSaved='';reflectInput();
+};
+previewInput.onclick=()=>exchange({cmd:'aquarium.preview',panel:state.previewPanel?0:chosen});
+function stopPreview(){
+ if(!state?.previewPanel)return;
+ fetch('/control',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,
+   body:JSON.stringify({cmd:'aquarium.preview',panel:0})}).catch(()=>{});
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&diag.open)stopPreview()});
 function selectMount(id){
- mountPanel.value=String(id);sliding=false;reflectPitch();
+ mountPanel.value=String(id);sliding=false;reflectPitch();reflectInput();
 }
 mountPanel.onchange=()=>{
  chosen=Number(mountPanel.value)||0;
@@ -208,7 +271,7 @@ limitBtns.forEach((btn,i)=>btn.onclick=()=>sendWater({cmd:'aquarium.set',key:'he
 function configureDebug(active){
  diagnostics.hidden=!active;
  if(!active){diag.open=false;return}
- reflectPitch();
+ reflectPitch();reflectInput();
  const settings=state.aquarium;
  if(edgeSetting!==settings.bezel){
    edgeSetting=settings.bezel;
@@ -247,7 +310,11 @@ function showDebug(data){
  }
  if(eye[3]>.01)dot(Math.min(870,Math.max(30,24+eye[0]*143)),96,14,green);
  const scale=Number(zoom.value),box=data.boxes?.[p];
- const aspect=stats[p]?.aspect||16/9;
+ const m=stats[p],aspect=m?.aspect||16/9;
+ const pad=n=>m.camera==='yunet'?Math.ceil(n/32)*32:n;
+ inputSize.textContent=m?.inputW?p+'台目　カメラ '+m.sourceW+'×'+m.sourceH+
+   ' → 切出 '+m.inputW+'×'+m.inputH+' → モデル '+pad(m.inputW)+'×'+pad(m.inputH)+
+   (box?'　顔幅 約'+Math.round(box[2]*m.inputW)+'px':''):p+'台目　入力待ち';
  const tilt=state?.aquarium?.['pitch'+p]||0;
  const top=box?Math.round(100*(box[1]-box[3]/2)):null;
  const bottom=box?Math.round(100*(1-box[1]-box[3]/2)):null;
@@ -261,6 +328,10 @@ function showDebug(data){
    ctx.beginPath();ctx.moveTo(cx+i*w/8,cy-h/2);ctx.lineTo(cx+i*w/8,cy+h/2);ctx.stroke();
    ctx.beginPath();ctx.moveTo(cx-w/2,cy+i*h/8);ctx.lineTo(cx+w/2,cy+i*h/8);ctx.stroke();
  }
+ const [a,b]=edited?regionValues():state?.aquarium?.['roi'+p]||[0,100];
+ const line=percent=>cy+(percent/100-.5)*scale*h;
+ ctx.fillStyle='#39b8ff28';ctx.fillRect(0,line(a),900,line(b)-line(a));
+ ctx.fillStyle='#57cbff';for(const v of [a,b])ctx.fillRect(0,line(v)-2,900,4);
  const horizon=cy+scale*w*.5*Math.tan(tilt*Math.PI/180)/Math.tan(Math.PI/6);
  ctx.strokeStyle='#ffcf87';ctx.setLineDash([15,10]);ctx.lineWidth=4;
  ctx.beginPath();ctx.moveTo(0,horizon);ctx.lineTo(900,horizon);ctx.stroke();ctx.setLineDash([]);
@@ -288,7 +359,7 @@ async function pollDebug(){
  }catch{showDebug(lastDiag=null);output.textContent='診断通信エラー。サーバの更新を確認してください。'}
  finally{reading=false}
 }
-diag.ontoggle=()=>{showDebug(lastDiag=null);if(diag.open)pollDebug()};
+diag.ontoggle=()=>{if(!diag.open)stopPreview();showDebug(lastDiag=null);if(diag.open)pollDebug()};
 setInterval(pollDebug,250);
 </script>
 <script src="/remote.js"></script>

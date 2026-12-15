@@ -1,4 +1,14 @@
-// Local inference only. No images or face descriptors leave this worker.
+// Only the same page may inspect the model tensor. Never upload image data.
+function inspect(input,W,H,channels){
+  const n=W*H,rgba=new Uint8ClampedArray(n*4);
+  for(let i=0;i<n;i++){
+    rgba[4*i]=input[(channels-1)*n+i];
+    rgba[4*i+1]=input[channels===3?n+i:i];
+    rgba[4*i+2]=input[i];
+    rgba[4*i+3]=255;
+  }
+  postMessage({rgba,W,H,channels},[rgba.buffer]);
+}
 async function yunet(){
   importScripts('ort/ort.wasm.min.js');
   ort.env.wasm.wasmPaths=new URL('ort/',self.location.href).href;
@@ -6,16 +16,18 @@ async function yunet(){
   ort.env.wasm.simd=true;
   const session=await ort.InferenceSession.create('yunet.onnx',{executionProviders:['wasm']});
   let input;
-  return async ({rgba,w,h})=>{
+  return async ({rgba,w,h,preview})=>{
     // YuNet uses BGR planes in [0,255]. Pad to multiples of the largest stride.
     const W=Math.ceil(w/32)*32,H=Math.ceil(h/32)*32,n=W*H;
     if(!input||input.length!==3*n)input=new Float32Array(3*n);
+    else if(w!==W||h!==H)input.fill(0);
     for(let y=0,i=0;y<h;y++){
       for(let x=0;x<w;x++,i+=4){
         const p=y*W+x;
         input[p]=rgba[i+2];input[n+p]=rgba[i+1];input[2*n+p]=rgba[i];
       }
     }
+    if(preview)inspect(input,W,H,3);
     const out=await session.run({input:new ort.Tensor('float32',input,[1,3,H,W])});
     const hits=[];
     for(const s of [8,16,32]){
@@ -46,10 +58,11 @@ async function cascade(){
   const bytes=new Int8Array(await (await fetch('facefinder')).arrayBuffer());
   if(bytes.length!==239632)throw Error('Missing facefinder');
   const classify=pico.unpack_cascade(bytes);
-  return ({rgba,w,h})=>{
+  return ({rgba,w,h,preview})=>{
     const pixels=new Uint8Array(w*h);
     for(let i=0,j=0;i<pixels.length;i++,j+=4)
       pixels[i]=(rgba[j]*2+rgba[j+1]*5+rgba[j+2])>>3;
+    if(preview)inspect(pixels,w,h,1);
     const hits=pico.run_cascade({pixels,nrows:h,ncols:w,ldim:w},classify,
         {shiftfactor:.085,minsize:18,maxsize:h-2,scalefactor:1.13});
     return pico.cluster_detections(hits,.25)

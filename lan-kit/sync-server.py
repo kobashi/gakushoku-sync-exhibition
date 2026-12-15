@@ -644,6 +644,12 @@ PITCH_VALUES = (0,) + tuple(range(1, 31)) + tuple(range(-30, 0))
 WATER_OPTIONS.update(dict.fromkeys(PITCH_KEYS, PITCH_VALUES))
 
 
+ROI_KEYS = tuple("roi%d" % n for n in range(1, 7))
+# [top %, bottom %, processing width]. Keep full height for existing setups.
+WATER_OPTIONS.update(dict.fromkeys(ROI_KEYS, ([0, 100, 384],)))
+PREVIEW = {"panel": 0, "until": 0}
+
+
 def _water_defaults():
     return dict((k, choices[0]) for k, choices in WATER_OPTIONS.items())
 
@@ -655,6 +661,11 @@ WAVE_AT = 0
 
 
 def _valid_option(key, value):
+    if key in ROI_KEYS:
+        return (isinstance(value, list) and len(value) == 3
+                and all(type(n) is int for n in value)
+                and 0 <= value[0] <= value[1]-25 <= 75
+                and value[2] in (384, 512, 640))
     return (isinstance(key, str_types) and key in WATER_OPTIONS
             and not isinstance(value, bool) and value in WATER_OPTIONS[key])
 
@@ -684,7 +695,7 @@ def _water_command(cmd, data):
             new = _water_defaults()
         else:
             key, value = data.get("key"), data.get("value")
-            keys = PITCH_KEYS if key == "pitchAll" else (key,)
+            keys = {"pitchAll": PITCH_KEYS, "roiAll": ROI_KEYS}.get(key, (key,)) if isinstance(key, str_types) else (key,)
             if not _valid_option(keys[0], value):
                 raise ValueError("invalid aquarium option")
             new = dict(WATER)
@@ -748,6 +759,7 @@ def _select_content(name, switch=False, camera_only=False):
         if name == "christmas":
             WAVE_AT = 0
         if name != CONTENT:
+            PREVIEW.update(panel=0, until=0)
             with VIEW_LOCK:
                 VIEW.__init__()
                 METRICS.clear()
@@ -758,6 +770,7 @@ def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
         content = CONTENT
+        preview = PREVIEW["panel"] if now < min(PREVIEW["until"], DEBUG_UNTIL) else 0
         camera = CAMERA_PREF
         aquarium = dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT)
         exhibit = dict(CTL["exhibit"])
@@ -777,7 +790,7 @@ def ctl_snapshot():
     with CLIENT_LOCK:
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
-    return {"now": now, "aquariumDebug": now < DEBUG_UNTIL, "content": content, "exhibit": exhibit, "inter": inter,
+    return {"now": now, "previewPanel": preview, "aquariumDebug": now < DEBUG_UNTIL, "content": content, "exhibit": exhibit, "inter": inter,
             "camera": camera, "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
             "clients": clients, "clientLogs": client_logs}
 
@@ -789,6 +802,14 @@ def ctl_command(data):
     now = int(time.time() * 1000)
     if cmd == "exhibition.select":
         _select_content(data.get("content"), switch=True)
+    elif cmd == "aquarium.preview":
+        panel = data.get("panel")
+        with CTL_LOCK:
+            if type(panel) is not int or not 0 <= panel <= 6:
+                raise ValueError("bad preview panel")
+            if panel and (CONTENT != "aquarium-camera" or now >= DEBUG_UNTIL):
+                raise ValueError("open camera diagnostics first")
+            PREVIEW.update(panel=panel, until=now+60000 if panel else 0)
     elif cmd == "aquarium.camera":
         if not isinstance(data.get("enabled"), bool):
             raise ValueError("bad camera mode")
@@ -1043,8 +1064,11 @@ CAMERA_STATES = ("off", "starting", "ready", "yunet", "pico", "insecure", "unava
 def aquarium_debug():
     global DEBUG_UNTIL
     now = int(time.time()*1000)
-    with VIEW_LOCK:
+    with CTL_LOCK:
+        if now >= DEBUG_UNTIL:
+            PREVIEW.update(panel=0, until=0)
         DEBUG_UNTIL = now + 3000
+    with VIEW_LOCK:
         camera = CONTENT == "aquarium-camera"
         tracking = camera and 0 <= now-VIEW.tick < 700
         faces = {}
@@ -1070,6 +1094,8 @@ def handle_metrics(handler):
                   "bezel": (0, 160), "renderer": (-1, 650), "link": (0, 1),
                   "detect": (0, 60000)}
         # Older diagnostics clients omit the rolling detector counts.
+        if isinstance(data, dict) and "inputW" in data:
+            limits.update(inputW=(1, 640), inputH=(1, 2560), sourceW=(1, 16384), sourceH=(1, 16384))
         if isinstance(data, dict) and "aspect" in data:
             limits["aspect"] = (.25, 4)
         if isinstance(data, dict) and ("hits" in data or "checks" in data):

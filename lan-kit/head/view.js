@@ -11,6 +11,48 @@
   let previous=[],lock=null,observed=0,stamp=-1,sent=0,stopped=false;
   const requested=programme?water.detector:q.get('detector');
   const buffer=[],results=[];
+  let preview=false,expiry,clearFrame,region=null;
+  const overlay=document.createElement('aside'),image=document.createElement('canvas');
+  const status=document.createElement('div'),pixel=document.createElement('div');
+  overlay.id='modelPreview';
+  overlay.style.cssText='position:fixed;z-index:10;top:4vh;right:3vw;padding:16px;background:#081a2b;color:#b6fbed;border:2px solid #70dfca;border-radius:12px;font:16px/1.6 monospace;max-width:88vw;cursor:crosshair';
+  image.style.cssText='display:block;width:auto;height:auto;max-width:84vw;max-height:64vh;image-rendering:pixelated;margin:8px 0';
+  overlay.append(status,image,pixel);
+  const pixels=image.getContext('2d',{willReadFrequently:true});
+  let pointer=null;
+  function clearPreview(){
+    clearTimeout(clearFrame);
+    image.width=0;overlay.remove();
+  }
+  window.setInputPreview=enabled=>{
+    clearTimeout(expiry);
+    preview=enabled&&!stopped;
+    if(!preview){clearPreview();return}
+    expiry=setTimeout(()=>window.setInputPreview(false),3200);
+  };
+  function inspectPixel(){
+    if(!image.width)return;
+    const x=Math.floor((pointer?.[0]??.5)*image.width),y=Math.floor((pointer?.[1]??.5)*image.height);
+    const [r,g,b]=pixels.getImageData(x,y,1,1).data;
+    pixel.textContent='('+x+', '+y+')  '+(camera==='pico'?'Gray '+r:'BGR ['+[b,g,r].join(', ')+']')+
+      (y>=sample.height||x>=sample.width?'　ゼロ埋め':'')+'　／　この端末だけに表示';
+  }
+  image.onpointermove=e=>{
+    const rect=image.getBoundingClientRect();
+    pointer=[(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height];
+    inspectPixel();
+  };
+  image.onpointerleave=()=>{pointer=null};
+  function displayInput({rgba,W,H,channels}){
+    if(!preview||document.hidden)return;
+    if(image.width!==W||image.height!==H){image.width=W;image.height=H}
+    pixels.putImageData(new ImageData(rgba,W,H),0,0);
+    const shape=channels===3?'YuNet　float32 [1,3,'+H+','+W+']':'pico　uint8 ['+H+','+W+']';
+    status.textContent=shape+'　入力 '+sample.width+'×'+sample.height+'　下余白 '+(H-sample.height)+'px';
+    if(!overlay.isConnected)document.body.appendChild(overlay);
+    inspectPixel();
+    clearTimeout(clearFrame);clearFrame=setTimeout(clearPreview,1300);
+  }
   function trimResults(now){
     while(results.length&&now-results[0].at>5000)results.shift();
   }
@@ -43,7 +85,7 @@
     // Rotate the camera ray back to the horizontal reference (image Y is down).
     const pitch=(water['pitch'+panel]||0)*Math.PI/180;
     const focal=.5/Math.tan(Math.PI/6);
-    const dy=(y-.5)*sample.height/sample.width;
+    const dy=(y-.5)*video.videoHeight/video.videoWidth;
     const height=(dy*Math.cos(pitch)-focal*Math.sin(pitch))*ratio/s;
     // Avoid flattening vertical movement above one panel pitch.
     const vertical=Math.abs(height)<=.5?height:Math.sign(height)*(.5+.5*Math.tanh(2*Math.abs(height)-1));
@@ -51,6 +93,7 @@
             Math.min(1,Math.max(.04,s*calibration))].map(v=>+v.toFixed(4));
   }
   function closeCamera(){
+    window.setInputPreview(false);region=null;
     results.length=0;detect=0;
     ready=busy=false;previous=[];lock=null;
     worker?.terminate();stream?.getTracks().forEach(t=>t.stop());
@@ -64,11 +107,11 @@
         width:{ideal:640},height:{ideal:480},resizeMode:{ideal:'none'},frameRate:{ideal:10,max:15}}});
       if(stopped){closeCamera();return}
       video.srcObject=stream;await video.play();
-      sample.width=384;sample.height=Math.round(384*video.videoHeight/video.videoWidth);
-      worker=new Worker('head/detect.js?v=3'+(requested==='pico'?'&engine=pico':''));
+      worker=new Worker('head/detect.js?v=4'+(requested==='pico'?'&engine=pico':''));
       const failure=()=>{camera='detector';closeCamera()};
       worker.onerror=failure;
       worker.onmessage=({data})=>{
+        if(data.rgba){displayInput(data);return}
         if(data==='error')return failure();
         if(data==='yunet'||data==='pico'){
           ready=true;camera=data;
@@ -79,7 +122,8 @@
         const now=performance.now();
         trimResults(now);
         results.push({at:now,hit:detect<350&&data.length>0});
-        if(detect<350)confirm(data);
+        // Return to full camera coordinates before matching or correcting pitch.
+        if(detect<350)confirm(data.map(([x,y,s,h])=>[x,region.top+region.fraction*y,s,h*region.fraction]));
       };
       stream.getVideoTracks()[0].onended=()=>{
         camera='disconnected';closeCamera();
@@ -93,12 +137,18 @@
     // Limit sustained CPU use on slower Macs, never queue camera frames.
     if(detect>65&&performance.now()-sent<200)return;
     stamp=video.currentTime;
-    const {width:w,height:h}=sample;
-    ctx.drawImage(video,0,0,w,h);
+    const [start,end,width]=water['roi'+panel]||[0,100,384];
+    const W=video.videoWidth,H=video.videoHeight,top=start/100,fraction=(end-start)/100;
+    const w=Math.min(width,W),h=Math.max(1,Math.round(H*fraction*w/W));
+    if(!region||top!==region.top||fraction!==region.fraction||sample.width!==w||sample.height!==h){
+      region={top,fraction};sample.width=w;sample.height=h;
+      previous=[];lock=null;results.length=0;
+    }
+    ctx.drawImage(video,0,H*top,W,H*fraction,0,0,w,h);
     const rgba=ctx.getImageData(0,0,w,h).data;
     ctx.clearRect(0,0,w,h);
     busy=true;sent=performance.now();
-    worker.postMessage({rgba,w,h},[rgba.buffer]);
+    worker.postMessage({rgba,w,h,preview},[rgba.buffer]);
   }
   async function poll(){
     if(stopped)return;
@@ -141,7 +191,9 @@
   };
   window.cameraMetrics=()=>{
     trimResults(performance.now());
-    return {camera,link:Number(link),aspect:sample.width?+(sample.width/sample.height).toFixed(5):undefined,detect:Math.min(detect,60000),
+    return {camera,link:Number(link),aspect:video.videoHeight?+(video.videoWidth/video.videoHeight).toFixed(5):undefined,
+      ...(region&&video.videoHeight?{sourceW:video.videoWidth,sourceH:video.videoHeight,inputW:sample.width,inputH:sample.height}:{}),
+      detect:Math.min(detect,60000),
       hits:results.filter(r=>r.hit).length,checks:results.length};
   };
   window.aquariumStatus=()=> '  cam '+camera+' '+(observation()?'face':'—')+

@@ -47,6 +47,7 @@ if(programme){
         if(resize6)resize();
       }
       cameraDebug=!!state.aquariumDebug;
+      window.setInputPreview?.(cameraDebug&&state.previewPanel===panel);
       if(panel&&gl&&cameraDebug)reportMetrics();
       if(panel&&Date.now()-lastReport>10000){
         lastReport=Date.now();
@@ -978,7 +979,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=3';
+ tracker.src='head/view.js?v=4';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  document.head.appendChild(tracker);
 }
