@@ -15,6 +15,9 @@ const canvas=document.querySelector('canvas'), info=document.querySelector('pre'
 const q=new URLSearchParams(location.search), panel=Number(q.get('panel'))||0;
 const low=q.get('quality')==='low', overview=panel===0, debug=q.get('debug')==='1';
 let renderedAt=0;
+const initialWater=document.documentElement.dataset.water;
+let water=initialWater?JSON.parse(initialWater):{scene:'blue',speed:1,offset:0,glow:1,density:23,fish:5,snails:3,gain:1,waveAt:0};
+const palettes={blue:[1,1,1],lagoon:[.72,1.42,.89],night:[1.8,.43,.72]};
 const programme=document.documentElement.dataset.content;
 const interaction=programme?(programme==='aquarium-camera'?'1':'0'):q.get('interactive');
 // Keep the return path to Christmas alive even on a panel without WebGL.
@@ -25,12 +28,13 @@ if(programme){
       const res=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout(3000)});
       const state=await res.json();
       if(state.content&&state.content!==programme){location.reload();return}
+      if(state.aquarium)water=state.aquarium;
       if(panel&&Date.now()-lastReport>10000){
         lastReport=Date.now();
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.5.0',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.6.0',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -180,11 +184,13 @@ const bg=program(`
 attribute vec3 a;uniform vec2 view;varying vec2 uv;
 void main(){uv=vec2(view.x+a.x*view.y,a.y);gl_Position=vec4(a.x*2.-1.,1.-2.*a.y,0.,1.);}`,`
 varying vec2 uv;
-uniform vec4 eye;
+uniform vec4 eye;uniform vec3 light;uniform float crest;
 ${waterShader}
 void main(){
  vec2 delta=vec2(eye.x-uv.x,eye.y-uv.y);
- gl_FragColor=vec4(waterAt(uv-eye.w*delta/(1.+abs(delta)*vec2(.38,.65))),1.);
+ vec3 base=waterAt(uv-eye.w*delta/(1.+abs(delta)*vec2(.38,.65)));
+ float beam=max(0.,1.-abs(uv.x-crest+.22*uv.y)*.87);
+ gl_FragColor=vec4(base*light+vec3(.02,.18,.22)*beam*beam*(1.-.73*uv.y),1.);
 }
 `);
 const body=`
@@ -226,7 +232,7 @@ void main(){
 
 }`,`
 ${waterShader}
-uniform sampler2D tex,innerMap;uniform vec3 tint;uniform float glow,detail,depthFade,haze;
+uniform sampler2D tex,innerMap;uniform vec3 tint;uniform float glow,detail,depthFade,haze;uniform vec3 light;
 varying vec2 uv;varying vec3 surf;varying vec4 lens;
 void main(){
  vec3 m=texture2D(tex,uv,1.65*depthFade).rgb;
@@ -243,7 +249,7 @@ void main(){
    vec3 organ=texture2D(innerMap,lens.zw,2.*depthFade).rgb*(1.-haze);
    col+=organ*glow*(tint*.099+vec3(.086,.027,.021))*(1.-edge);
    alpha=(.19+.15*edge)*(1.-.85*haze);
-   col+=alpha*waterAt(lens.xy);
+   col+=alpha*light*waterAt(lens.xy);
  }
  gl_FragColor=vec4(col,alpha);
 }`);
@@ -446,8 +452,9 @@ function fishPose(i,t){
 // Sort only the 28 animals, independent of panel and quality.
 function inhabitants(t){
  const list=[];
- for(let i=0;i<23;i++)list.push({i,...jellyPose(i,t)});
- for(let i=0;i<5;i++)list.push({i,...fishPose(i,t)});
+ // Preserve the hero and distribute remaining animals over all panels.
+ for(let i=0;i<23;i++)if(i===22||(i*7)%22<water.density-1)list.push({i,...jellyPose(i,t)});
+ for(let i=0;i<water.fish;i++)list.push({i,...fishPose(i,t)});
  return list.sort((a,b)=>b.depth-a.depth);
 }
 // One continuous glass plane. The snails stay fixed while distant objects
@@ -463,15 +470,18 @@ function parallaxPose(p,eye){
 }
 function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  const eye=[head[0]*step-(step-1920/1080)/2,.44+head[1]*step,head[2],
-            head[3]*Math.min(.23,.083+.46*head[2])];
+            head[3]*water.gain*Math.min(.23,.083+.46*head[2])];
  // Wrap only periodic arguments before passing time to GLSL.
- const view=[left,width], t=seconds,slow=mod(t,1800)*TAU/1800;
+ const light=palettes[water.scene];
+ const elapsed=seconds-water.waveAt/1000;
+ const crest=water.waveAt&&elapsed>=0&&elapsed<=12 ? (span+3)*elapsed/12-1.5 : -4;
+ const view=[left,width], t=seconds*water.speed+water.offset/1000,slow=mod(t,1800)*TAU/1800;
  gl.disable(gl.BLEND);
  const flow=[.31+.043*sin(slow*4)+.0018*sin(slow*96),.27+.024*cos(slow*7)+.0016*cos(slow*133)];
  gl.activeTexture(gl.TEXTURE1);noise();
  gl.activeTexture(gl.TEXTURE2);organs();
  gl.activeTexture(gl.TEXTURE0);
- bg('view',view,'flow',flow,'eye',eye);quad();
+ bg('light',light,'crest',crest,'view',view,'flow',flow,'eye',eye);quad();
  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
  dust('view',view,'eye',eye,'span',span,'scale',canvas.height/810,'move',[.027*sin(slow*8),.19*cos(slow*11)]);
  gl.bindBuffer(gl.ARRAY_BUFFER,dots);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
@@ -496,15 +506,17 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    membrane();
    const color=hero?[.36,.88,1]:i%4===0?[.77,.45,1]:i%3===0?[.27,1,.87]:[.32,.68,1];
    const tint=color.map((a,k)=>a*(far?.66:hero?1:.79)*Math.exp(-depth*[2.38,1.36,.85][k]));
-   const glow=1+.43*(.5+.5*sin(phase-.7))**3;
+   const flash=Math.max(0,1-Math.abs(x-crest)/1.25);
+   const glow=water.glow*(1+.43*(.5+.5*sin(phase-.7))**3)+1.35*flash*flash;
    const args=['view',view,'center',[x,y],'rot',[cos(angle),sin(angle)],'radius',r,'tint',tint];
    halo(...args,'gain',.105*glow);quad();
    const motion=['pitch',pitch,'phase',phase,'t',mod(t,TAU*5),'glow',glow];
    silk(...args,...motion,'pixels',canvas.height,'drift',drift,'jet',jet,'turn',turn);strands();
    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-   dome(...args,...motion,'flow',flow,'detail',far||(low&&!hero)?0:1,'depthFade',focus,'haze',depth);bell();
+   dome(...args,...motion,'light',light,'flow',flow,'detail',far||(low&&!hero)?0:1,'depthFade',focus,'haze',depth);bell();
  }
  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+ if(!water.snails)return;
  snail();
  for(const [pos,angle] of [[1.48,.74],[3.19,-.38],[5.74,.47]]){
    const x=pos*step+.082*sin(slow*3+pos);

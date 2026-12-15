@@ -1,4 +1,5 @@
 """Exercise the real request handlers with an isolated LAN kit and no sockets."""
+import html
 import io
 import json
 from pathlib import Path
@@ -60,6 +61,9 @@ class Selection(unittest.TestCase):
             if name == 'christmas':
                 self.assertEqual(page, (self.kit/'index.html').read_bytes())
             else:
+                raw = page.split(b'data-water="', 1)[1].split(b'"', 1)[0]
+                self.assertEqual(json.loads(html.unescape(raw.decode())),
+                                 self.server['ctl_snapshot']()['aquarium'])
                 self.assertIn(('data-content="%s"' % name).encode(), page)
 
     def test_restart(self):
@@ -90,3 +94,30 @@ class Selection(unittest.TestCase):
         self.check_pages('christmas')
         self.select('aquarium-camera', 400)
         self.select('aquarium')
+
+    def test_water_settings(self):
+        command = self.server['ctl_command']
+        with self.assertRaises(ValueError):
+            command({'cmd': 'aquarium.wave'})
+        self.select('aquarium')
+        with patch('time.time', return_value=1234):
+            state = command({'cmd':'aquarium.set', 'key':'speed', 'value':.6})
+        water = state['aquarium']
+        self.assertAlmostEqual(1234000*water['speed']+water['offset'], 1234000)
+        for key, value in [('fish', False), ('scene','bad'), ('other',1), ([], 1)]:
+            with self.assertRaises(ValueError):
+                command({'cmd':'aquarium.set','key':key,'value':value})
+        self.assertGreater(command({'cmd':'aquarium.wave'})['aquarium']['waveAt'], 0)
+        self.select('christmas')
+        self.start()
+        self.select('aquarium-camera')
+        settings = self.server['ctl_snapshot']()['aquarium']
+        self.assertEqual(settings['speed'], .6)
+        self.assertEqual(settings['waveAt'], 0)
+        with patch('os.rename', side_effect=OSError('disk full')):
+            with self.assertRaises(IOError):
+                self.server['ctl_command']({'cmd':'aquarium.reset'})
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['speed'], .6)
+        state = self.server['ctl_command']({'cmd':'aquarium.reset'})
+        self.assertEqual(state['content'], 'aquarium-camera')
+        self.assertEqual(state['aquarium']['speed'], 1)

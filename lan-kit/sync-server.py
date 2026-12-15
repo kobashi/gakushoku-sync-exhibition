@@ -621,6 +621,69 @@ CONTENT_PAGES = {"christmas": "index.html", "aquarium": "aquarium.html",
 CONTENT = "christmas"
 
 
+# First value of each tuple is the default. No camera activation via scene settings.
+WATER_OPTIONS = {
+    "scene": ("blue", "lagoon", "night"),
+    "speed": (1, .6, 1.4),
+    "glow": (1, .65, 1.4),
+    "density": (23, 12, 6),
+    "fish": (5, 2, 0),
+    "snails": (3, 0),
+    "gain": (1, .5, 1.35),
+}
+
+
+def _water_defaults():
+    return dict((k, choices[0]) for k, choices in WATER_OPTIONS.items())
+
+
+WATER = _water_defaults()
+WATER_OFFSET = 0
+WAVE_AT = 0
+
+
+def _valid_option(key, value):
+    return (isinstance(key, str_types) and key in WATER_OPTIONS
+            and not isinstance(value, bool) and value in WATER_OPTIONS[key])
+
+
+def _save_selection(name, settings):
+    tmp = CONTENT_FILE + ".tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(json.dumps({"content": name, "aquarium": settings}).encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp, CONTENT_FILE)
+    except (OSError, IOError):
+        raise IOError("content.json save failed")
+
+
+def _water_command(cmd, data):
+    global WATER, WATER_OFFSET, WAVE_AT
+    with CTL_LOCK:
+        if CONTENT == "christmas":
+            raise ValueError("aquarium inactive")
+        now = int(time.time()*1000)
+        if cmd == "aquarium.wave":
+            WAVE_AT = now + 1800
+            return
+        if cmd == "aquarium.reset":
+            new = _water_defaults()
+        else:
+            key, value = data.get("key"), data.get("value")
+            if not _valid_option(key, value):
+                raise ValueError("invalid aquarium option")
+            new = dict(WATER)
+            new[key] = value
+        _save_selection(CONTENT, new)
+        # Keep simulated time continuous when changing the common playback rate.
+        WATER_OFFSET += now * (WATER["speed"] - new["speed"])
+        WATER = new
+        if cmd == "aquarium.reset":
+            WAVE_AT = 0
+
+
 def _content_ready(name):
     if not isinstance(name, str_types) or name not in CONTENT_PAGES:
         return False
@@ -631,13 +694,19 @@ def _content_ready(name):
 
 
 def _content_load():
-    global CONTENT
+    global CONTENT, WATER, WATER_OFFSET, WAVE_AT
+    WATER, WATER_OFFSET, WAVE_AT = _water_defaults(), 0, 0
     CONTENT = "christmas"
     if not os.path.exists(CONTENT_FILE):
         return
     try:
         with open(CONTENT_FILE, "rb") as f:
-            name = json.loads(f.read().decode("utf-8"))["content"]
+            saved = json.loads(f.read().decode("utf-8"))
+        name = saved["content"]
+        if isinstance(saved.get("aquarium"), dict):
+            for key, value in saved["aquarium"].items():
+                if _valid_option(key, value):
+                    WATER[key] = value
         if not _content_ready(name):
             raise ValueError("unknown or incomplete content")
         CONTENT = name
@@ -646,19 +715,13 @@ def _content_load():
 
 
 def _select_content(name):
-    global CONTENT
+    global CONTENT, WAVE_AT
     if not _content_ready(name):
         raise ValueError("unknown or incomplete content")
     with CTL_LOCK:
-        tmp = CONTENT_FILE + ".tmp"
-        try:
-            with open(tmp, "wb") as f:
-                f.write(json.dumps({"content": name}).encode("utf-8"))
-                f.flush()
-                os.fsync(f.fileno())
-            os.rename(tmp, CONTENT_FILE)
-        except (OSError, IOError):
-            raise IOError("content.json save failed")
+        _save_selection(name, WATER)
+        if name == "christmas":
+            WAVE_AT = 0
         CONTENT = name
 
 
@@ -666,6 +729,7 @@ def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
         content = CONTENT
+        aquarium = dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT)
         exhibit = dict(CTL["exhibit"])
         inter = dict(CTL["inter"])
         dice = dict(CTL["dice"])
@@ -684,7 +748,7 @@ def ctl_snapshot():
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
     return {"now": now, "content": content, "exhibit": exhibit, "inter": inter,
-            "messages": msgs, "dice": dice, "sequencer": sequencer,
+            "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
             "clients": clients, "clientLogs": client_logs}
 
 
@@ -695,6 +759,8 @@ def ctl_command(data):
     now = int(time.time() * 1000)
     if cmd == "content.select":
         _select_content(data.get("content"))
+    elif cmd in ("aquarium.set", "aquarium.reset", "aquarium.wave"):
+        _water_command(cmd, data)
     elif cmd in ("exhibit.force", "exhibit.auto"):
         with CTL_LOCK:
             ex = CTL["exhibit"]
@@ -1096,13 +1162,16 @@ def handle_get(handler):
     if handler.path.split("?", 1)[0] in ("/", "/index.html"):
         with CTL_LOCK:
             content = CONTENT
+            water = dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT)
         with open(os.path.join(HERE, CONTENT_PAGES[content]), "rb") as f:
             data = f.read()
         # The standalone aquarium.html preview never follows remote commands.
         if content != "christmas":
             data = data.replace(b'<html lang="ja">',
                                 b'<html lang="ja" data-content="' +
-                                content.encode("ascii") + b'">', 1)
+                                content.encode("ascii") + b'" data-water="' +
+                                json.dumps(water).encode("ascii").replace(b'"', b'&quot;') +
+                                b'">', 1)
         handler.send_response(200)
         handler.send_header("Content-Type", "text/html; charset=utf-8")
         handler.send_header("Content-Length", str(len(data)))
