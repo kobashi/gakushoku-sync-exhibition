@@ -4814,7 +4814,7 @@ function makeInteractive(env) {
   var sensor = {
     live: false, demo: false, starting: false,
     motion: 0, cx: 0.5, level: 0,
-    clapSeq: 0, clapAt: 0,
+    clapSeq: 0, clapAt: 0, clapSeen: 0,
     stream: null, video: null, analyser: null, audioSrc: null,
     mcan: null, mctx: null, prevLuma: null,
     freqBuf: null, timeBuf: null,
@@ -4822,6 +4822,77 @@ function makeInteractive(env) {
     tickTimer: null
   };
   var MW = 64, MH = 48;
+
+  /* ---------- マイク反応のヒットポイント (台ごとに独立) ----------
+   * 拍手などの離散トリガーが連発し続けないよう、実際に発動した
+   * マイクトリガーごとに、トリガー音のレベルに応じて HP を消費
+   * する。HP が半分を切ると、その台のマイクは無反応になる
+   * (拍手トリガーも、ざわめきによる明るさ・ベル反応も止める)。
+   * カメラの動き反応は HP によらず従来どおり。HP は時間経過で
+   * 回復し、半分以上に戻るとマイク反応が再開する。他台へ送る
+   * 音量・拍手カウンタも発生元の台で止めるため、無反応中は
+   * 他台のざわめきやフラッシュにも混ざらない。 */
+  var MIC_HP_MAX = 100;
+  var MIC_HP_GATE = 50;              // これを切るとマイク無反応
+  var MIC_HP_REGEN_PER_S = 2;        // 毎秒の回復量
+  var micHp = MIC_HP_MAX;
+  var micHpLastRecoverAt = 0;
+  var micHpLastCost = 0;
+  var micHpGauge = null;             // 直近に描いたゲージ (検証用)
+  function micAvailable() { return !!STUB || !!sensor.analyser; }
+  function micHpResponsive() { return micAvailable() && micHp >= MIC_HP_GATE; }
+  function effectiveMicLevel() { return micHpResponsive() ? sensor.level : 0; }
+  function micHpCost(level) { return 10 + 20 * clamp(level || 0, 0, 1); }
+  function micHpReset(now) {
+    micHp = MIC_HP_MAX;
+    micHpLastRecoverAt = now || 0;
+    micHpLastCost = 0;
+    micHpGauge = null;
+  }
+  function micHpRecover(now) {
+    if (!micHpLastRecoverAt) { micHpLastRecoverAt = now; return; }
+    var dt = clamp((now - micHpLastRecoverAt) / 1000, 0, 60);
+    micHpLastRecoverAt = now;
+    if (dt > 0) micHp = Math.min(MIC_HP_MAX, micHp + MIC_HP_REGEN_PER_S * dt);
+  }
+  // 拍手トリガー発動直前の HP 判定。発動した場合だけ消費し、
+  // 他台へ配る拍手カウンタもそのときだけ進める。
+  function tryLocalClap(level, now) {
+    if (!micHpResponsive()) return false;
+    micHpLastCost = micHpCost(level);
+    micHp = Math.max(0, micHp - micHpLastCost);
+    sensor.clapSeq++;
+    sensor.clapAt = now;
+    onLocalClap();
+    return true;
+  }
+  function micHpState() {
+    return {
+      hp: micHp, max: MIC_HP_MAX, gate: MIC_HP_GATE,
+      responsive: micHpResponsive(), available: micAvailable(),
+      level: sensor.level, effectiveLevel: effectiveMicLevel(),
+      lastCost: micHpLastCost, regenPerS: MIC_HP_REGEN_PER_S,
+      gauge: micHpGauge
+    };
+  }
+  // 画面上部の細い HP ゲージ。インタラクティブ中かつマイクが
+  // 使える台だけに、展示を邪魔しない控えめな配色で出す。
+  // 半分を切って無反応の間は灰色寄りにして状態が分かるようにする。
+  function drawMicHpGauge() {
+    if (sensor.demo || !micAvailable()) { micHpGauge = null; return; }
+    var h = Math.max(3, Math.round(H * 0.004));
+    var fillW = W * clamp(micHp / MIC_HP_MAX, 0, 1);
+    var responsive = micHpResponsive();
+    ctx.fillStyle = 'rgba(112,102,88,0.28)';
+    ctx.fillRect(0, 0, W, h);
+    ctx.fillStyle = responsive ? 'rgba(176,132,72,0.72)' : 'rgba(105,105,112,0.62)';
+    if (fillW > 0) ctx.fillRect(0, 0, fillW, h);
+    micHpGauge = {
+      x: 0, y: 0, w: W, h: h, fillW: fillW,
+      hp: micHp, ratio: clamp(micHp / MIC_HP_MAX, 0, 1),
+      responsive: responsive, visible: true
+    };
+  }
 
   function sensorStart() {
     if (sensor.live || sensor.starting) return;
@@ -4879,6 +4950,8 @@ function makeInteractive(env) {
     if (sensor.audioSrc) { try { sensor.audioSrc.disconnect(); } catch (e) {} sensor.audioSrc = null; }
     sensor.analyser = null;
     sensor.prevLuma = null;
+    if (STUB) sensor.clapSeen = Math.floor(STUB.clapSeq(env.absNow()));
+    else sensor.clapSeen = sensor.clapSeq;
     sensor.live = false; sensor.demo = false; sensor.starting = false;
     sensor.motion = 0; sensor.level = 0;
   }
@@ -4890,7 +4963,10 @@ function makeInteractive(env) {
       sensor.cx = clamp(STUB.cx(now), 0, 1);
       sensor.level = clamp(STUB.level(now), 0, 1);
       var cs = Math.floor(STUB.clapSeq(now));
-      if (cs > sensor.clapSeq) { sensor.clapSeq = cs; sensor.clapAt = now; onLocalClap(); }
+      if (cs > sensor.clapSeen) {
+        sensor.clapSeen = cs;
+        tryLocalClap(sensor.level, now);
+      }
       return;
     }
     if (sensor.demo || !sensor.live) return;
@@ -4930,9 +5006,7 @@ function makeInteractive(env) {
       sensor.level = clamp(Math.sqrt(s / (sensor.timeBuf.length / 4)) * 3.2, 0, 1);
       sensor.analyser.getByteFrequencyData(sensor.freqBuf);
       if (clapAnalyze(sensor.freqBuf, sensor.clapSt, now)) {
-        sensor.clapSeq++;
-        sensor.clapAt = now;
-        onLocalClap();
+        tryLocalClap(sensor.level, now);
       }
     }
   }
@@ -4969,7 +5043,7 @@ function makeInteractive(env) {
             panel: panel + 1,
             motion: +sensor.motion.toFixed(3),
             cx: +sensor.cx.toFixed(3),
-            level: +sensor.level.toFixed(3),
+            level: +effectiveMicLevel().toFixed(3),
             clapSeq: sensor.clapSeq,
             clapAt: sensor.clapAt
           })
@@ -5343,7 +5417,7 @@ function makeInteractive(env) {
       return clamp(ds.motion * 1.5 + ds.level * 0.8, 0, 1);
     }
     if (isPanel && z === panel) {
-      return clamp(sensor.motion * 1.6 + sensor.level * 0.9, 0, 1);
+      return clamp(sensor.motion * 1.6 + effectiveMicLevel() * 0.9, 0, 1);
     }
     var rp = senseRemote[String(z + 1)];
     if (rp && rp.age < 3000) {
@@ -5380,15 +5454,18 @@ function makeInteractive(env) {
     var sum = 0, n = 0, z;
     for (z = 0; z < PANELS; z++) {
       var rp = senseRemote[String(z + 1)];
-      if (rp && rp.age < 3000) { sum += rp.level; n++; }
+      if (rp && rp.age < 3000) {
+        sum += (isPanel && z === panel) ? effectiveMicLevel() : rp.level;
+        n++;
+      }
     }
-    if (isPanel) { sum += sensor.level; n++; }
+    if (isPanel) { sum += effectiveMicLevel(); n++; }
     if (n > 0) return clamp(sum / n * 1.6, 0, 1);
     if (sensor.demo) {
       var ds = demoSignal(0, t);
       return clamp(0.25 + ds.level, 0, 1);
     }
-    return clamp(sensor.level, 0, 1);
+    return clamp(effectiveMicLevel(), 0, 1);
   }
 
   /* ---------- 描画スプライト (湯気・グロー) ---------- */
@@ -5439,10 +5516,12 @@ function makeInteractive(env) {
       wasActive = true;
       sensorStart(); senseStart(); audioStart();
       E = [0, 0, 0, 0, 0, 0]; waves = []; flashes = [];
+      micHpReset(t);
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
       lastPatStep = null; climaxRungFor = {};
       ambientTickSeen = -1; padChordIdx = -1;
     }
+    micHpRecover(t);
     if (STUB) sensorTick();
     var dt = clamp((t - lastFrameT) / 1000, 0, 0.1);
     lastFrameT = t;
@@ -5752,6 +5831,7 @@ function makeInteractive(env) {
     drawRares(t, info, rares, vw, off, bright);
     if (finaleOn) drawFinaleSweep(t, vw, off, bright);
     drawFlashes(t, bright);
+    drawMicHpGauge();
   }
 
   function rgbOf(c) { return 'rgb(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ')'; }
@@ -6205,7 +6285,8 @@ function makeInteractive(env) {
       'season=' + sP.toFixed(2) + ' bustle=' + bustle.toFixed(2) + ' engage=' + engagement.toFixed(2) +
       ' finale=' + (finaleOn ? 'ON' : 'off') + '\n' +
       'sensor=' + (STUB ? 'stub' : (sensor.demo ? 'demo' : (sensor.live ? 'live' : 'off'))) +
-      ' motion=' + sensor.motion.toFixed(2) + ' cx=' + sensor.cx.toFixed(2) + ' level=' + sensor.level.toFixed(2) + '\n' +
+      ' motion=' + sensor.motion.toFixed(2) + ' cx=' + sensor.cx.toFixed(2) + ' level=' + sensor.level.toFixed(2) +
+      ' micHP=' + micHp.toFixed(1) + (micHpResponsive() ? '' : ' (muted)') + '\n' +
       'E=' + E.map(function (v) { return v.toFixed(2); }).join(',') + '\n' +
       'audio=' + (audio.live ? 'on' : 'off') + ' pad=' + padEnvAt(t, info, bustle).toFixed(3) +
       ' claps=' + sensor.clapSeq +
@@ -6276,6 +6357,8 @@ function makeInteractive(env) {
       mbDecay: MB_DECAY,
       mbTimbre: MB_TIMBRE,
       clapAnalyze: clapAnalyze,
+      micHpState: micHpState,
+      micHpCost: micHpCost,
       bulbProbe: bulbProbe,
       zoneSenseAt: zoneSenseAt,
       zoneTarget: zoneTarget,
@@ -6292,7 +6375,7 @@ function makeInteractive(env) {
           sensorLive: sensor.live, sensorDemo: sensor.demo,
           audioLive: audio.live, engagement: engagement,
           finaleOn: finaleOn, bustle: bustle, waves: waves.length,
-          flashes: flashes.length,
+          flashes: flashes.length, micHp: micHpState(),
           lastPatBeat: lastPatStep, lastPatStep: lastPatStep, curElapsed: curElapsed,
           planPhase: curPlan ? curPlan.phase : -1
         };
@@ -6452,7 +6535,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.3.1';
+  var PAGE_VERSION = '3.4.0';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;

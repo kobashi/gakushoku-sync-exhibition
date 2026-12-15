@@ -85,7 +85,7 @@
 <body>
 <div class="wrap">
   <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.3.1</span></div>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.4.0</span></div>
 
   <section>
     <h2>現在の状態</h2>
@@ -93,11 +93,15 @@
   </section>
 
   <section>
-    <h2>台の生存状態</h2>
-    <div class="clients" id="clients">読み込み中…</div>
-    <div class="rowlabel" style="margin-top:12px">直近のクライアントログ（エラー・自動復旧・起動）</div>
-    <ul class="clogs" id="clientLogs"></ul>
-    <div class="empty" id="clientLogsEmpty">まだ記録がありません。</div>
+    <h2>稼働状況モニタ</h2>
+    <button class="auto" id="clientMonitorToggleBtn" style="width:100%" aria-expanded="false" aria-controls="clientMonitorBody">稼働状況モニタを表示<small>台の生存状態と直近のクライアントログ</small></button>
+    <div id="clientMonitorBody" style="display:none; margin-top:12px">
+      <div class="rowlabel">台の生存状態</div>
+      <div class="clients" id="clients">読み込み中…</div>
+      <div class="rowlabel" style="margin-top:12px">直近のクライアントログ（エラー・自動復旧・起動）</div>
+      <ul class="clogs" id="clientLogs"></ul>
+      <div class="empty" id="clientLogsEmpty">まだ記録がありません。</div>
+    </div>
   </section>
 
   <section>
@@ -247,6 +251,23 @@ var CLIENT_LOG_LABEL = {
   'boot': '起動', 'error': 'エラー',
   'watchdog': '自動復旧', 'watchdog-suppressed': '自動復旧を抑制'
 };
+// 稼働状況モニタはデフォルト非表示。ポーリングと描画更新は
+// 非表示中も続け、開いた時点で最新の状態が見えるようにする。
+var clientMonitorOpen = false;
+function setClientMonitorOpen(open) {
+  clientMonitorOpen = !!open;
+  document.getElementById('clientMonitorBody').style.display =
+    clientMonitorOpen ? 'block' : 'none';
+  var btn = document.getElementById('clientMonitorToggleBtn');
+  btn.setAttribute('aria-expanded', clientMonitorOpen ? 'true' : 'false');
+  btn.innerHTML = clientMonitorOpen
+    ? '稼働状況モニタを隠す<small>台の生存状態と直近のクライアントログ</small>'
+    : '稼働状況モニタを表示<small>台の生存状態と直近のクライアントログ</small>';
+}
+document.getElementById('clientMonitorToggleBtn').addEventListener('click', function () {
+  setClientMonitorOpen(!clientMonitorOpen);
+});
+
 function renderClients() {
   var wrap = document.getElementById('clients');
   var list = document.getElementById('clientLogs');
