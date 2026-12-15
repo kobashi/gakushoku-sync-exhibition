@@ -4847,7 +4847,7 @@ function makeInteractive(env) {
     return micAvailable() && !micHpLocked && micHp > 0;
   }
   function effectiveMicLevel() { return micHpResponsive() ? sensor.level : 0; }
-  function micHpCost(level) { return 10 + 20 * clamp(level || 0, 0, 1); }
+  function micHpCost(level) { return 5 + 10 * clamp(level || 0, 0, 1); }
   function micHpReset(now) {
     micHp = MIC_HP_MAX;
     micHpLocked = false;
@@ -6546,7 +6546,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.4.1';
+  var PAGE_VERSION = '3.4.2';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
