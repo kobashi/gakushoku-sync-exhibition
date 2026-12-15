@@ -85,7 +85,7 @@
 <body>
 <div class="wrap">
   <h1 id="titleTap">学食飾り棚・同期展示 リモコン</h1>
-  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.4.5</span></div>
+  <div class="sub">サーバ（左端の iMac）から配信されています。ボタンは全台に約1秒で反映されます。LAN 内専用・認証なし。 <span id="verTag">v3.4.6</span></div>
 
   <section>
     <h2>現在の状態</h2>
@@ -324,6 +324,27 @@ function renderClients() {
       }
       diag.textContent = diagParts.join(' ／ ');
       if (diag.textContent) div.appendChild(diag);
+      // 拍手候補が弾かれた理由別の回数 (枠開始でリセット)。
+      // 旧クライアントでは項目が無いので表示しない
+      var rejectParts = [];
+      if (typeof info.clapGuardCount === 'number') {
+        rejectParts.push('ガード窓 ' + info.clapGuardCount);
+      }
+      if (typeof info.clapRefractoryCount === 'number') {
+        rejectParts.push('不応期 ' + info.clapRefractoryCount);
+      }
+      if (typeof info.clapRiseCount === 'number') {
+        rejectParts.push('立ち上がり不足 ' + info.clapRiseCount);
+      }
+      if (typeof info.clapFlatCount === 'number') {
+        rejectParts.push('平坦度不足 ' + info.clapFlatCount);
+      }
+      if (rejectParts.length) {
+        var reject = document.createElement('span');
+        reject.className = 'dim';
+        reject.textContent = '拍手候補の却下 ' + rejectParts.join(' ／ ');
+        div.appendChild(reject);
+      }
       if (info.micStatus) {
         var micState = document.createElement('span');
         micState.className = 'dim';

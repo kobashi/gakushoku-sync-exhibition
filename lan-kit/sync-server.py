@@ -511,7 +511,8 @@ def _client_log_append(rec):
 
 
 CLIENT_DIAG_KEYS = ("micHp", "micHpLocked", "micLevel", "clapCount",
-                    "micStatus")
+                    "clapGuardCount", "clapRefractoryCount",
+                    "clapRiseCount", "clapFlatCount", "micStatus")
 
 
 def _client_diagnostics(data):
@@ -539,12 +540,14 @@ def _client_diagnostics(data):
                 or v < 0 or v > 1:
             raise ValueError("bad micLevel")
         diag["micLevel"] = float(v)
-    if "clapCount" in data:
-        v = data.get("clapCount")
-        if not isinstance(v, int_types) or isinstance(v, bool) \
-                or v < 0 or v > 1000000000:
-            raise ValueError("bad clapCount")
-        diag["clapCount"] = int(v)
+    for key in ("clapCount", "clapGuardCount", "clapRefractoryCount",
+                "clapRiseCount", "clapFlatCount"):
+        if key in data:
+            v = data.get(key)
+            if not isinstance(v, int_types) or isinstance(v, bool) \
+                    or v < 0 or v > 1000000000:
+                raise ValueError("bad " + key)
+            diag[key] = int(v)
     if "micStatus" in data:
         v = _clean_text(data.get("micStatus"), 96)
         if not v:
@@ -580,12 +583,12 @@ def client_log_store(data):
         if errors is not None:
             info["errors"] = errors
         if typ == "heartbeat":
-            if diag:
-                info.update(diag)
-            else:
-                # 旧クライアントへ戻った場合に古い診断値を残さない
-                for key in CLIENT_DIAG_KEYS:
+            # 旧クライアントへ戻った場合に古い診断値を残さない。
+            # 今回のハートビートに無い診断項目は消す
+            for key in CLIENT_DIAG_KEYS:
+                if key not in diag:
                     info.pop(key, None)
+            info.update(diag)
         CLIENTS[panel] = info
         if typ == "heartbeat":
             return

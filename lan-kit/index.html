@@ -4788,7 +4788,17 @@ function makeInteractive(env) {
    * bins: AnalyserNode の getByteFrequencyData (長さ = fftSize/2)。
    * 拍手 = 高域 (2.5k-9kHz) が広帯域に (平坦度が高い) 急上昇する。
    * ベル = 狭帯域のピークのみで帯域平均が上がらないため誤検出しない。
-   * st: {prevMean, lastClap, guardUntil} を保持するオブジェクト。 */
+   * st: {prevMean, lastClap, guardUntil} を保持するオブジェクト。
+   * 診断カウンタ st.diag: 高域平均 mean がしきい値 70 を超えた
+   * 「候補」を、mean>70 の立ち上がりエッジで 1 回と数え、弾かれた
+   * 理由別 (ガード窓中 / 不応期 / 立ち上がり不足 / 平坦度不足) に
+   * 数える。1 回の拍手は複数ティックにまたがるためエッジで数える。
+   * 検出成功は既存の clapSeq 側で数える。判定条件・順序は従来どおり
+   * で、カウンタ追加による検出挙動の変更はない。 */
+  function clapDiag(st) {
+    if (!st.diag) st.diag = { guard: 0, refractory: 0, rise: 0, flat: 0 };
+    return st.diag;
+  }
   function clapAnalyze(bins, st, nowMs) {
     var n = bins.length;
     if (!n) return false;
@@ -4799,12 +4809,23 @@ function makeInteractive(env) {
     var mean = cnt ? sum / cnt : 0;
     var prev = st.prevMean || 0;
     st.prevMean = mean;
-    if (nowMs < (st.guardUntil || 0)) return false;
-    if (nowMs - (st.lastClap || -9000000) < 300) return false;
+    var candidate = mean > 70 && prev <= 70;   // 候補の立ち上がりエッジ
+    if (nowMs < (st.guardUntil || 0)) {
+      if (candidate) clapDiag(st).guard++;
+      return false;
+    }
+    if (nowMs - (st.lastClap || -9000000) < 300) {
+      if (candidate) clapDiag(st).refractory++;
+      return false;
+    }
     var flat = max > 0 ? mean / max : 0;
     if (mean > 70 && mean - prev > 22 && flat > 0.42) {
       st.lastClap = nowMs;
       return true;
+    }
+    if (candidate) {
+      if (mean - prev <= 22) clapDiag(st).rise++;
+      else clapDiag(st).flat++;
     }
     return false;
   }
@@ -4818,7 +4839,8 @@ function makeInteractive(env) {
     stream: null, video: null, analyser: null, audioSrc: null,
     mcan: null, mctx: null, prevLuma: null,
     freqBuf: null, timeBuf: null,
-    clapSt: { prevMean: 0, lastClap: 0, guardUntil: 0 },
+    clapSt: { prevMean: 0, lastClap: 0, guardUntil: 0,
+      diag: { guard: 0, refractory: 0, rise: 0, flat: 0 } },
     tickTimer: null
   };
   var MW = 64, MH = 48;
@@ -4924,11 +4946,16 @@ function makeInteractive(env) {
     var sensorState = STUB ? 'stub'
       : (sensor.demo ? 'demo'
         : (sensor.live ? 'live' : (sensor.starting ? 'starting' : 'off')));
+    var diag = clapDiag(sensor.clapSt);
     return {
       micHp: Math.round(micHp * 10) / 10,
       micHpLocked: !!micHpLocked,
       micLevel: Math.round(sensor.level * 1000) / 1000,
       clapCount: sensor.clapSeq,
+      clapGuardCount: diag.guard,
+      clapRefractoryCount: diag.refractory,
+      clapRiseCount: diag.rise,
+      clapFlatCount: diag.flat,
       micStatus: sensorState + ' track:' + trackState + '/' + trackMuted +
         ' ctx:' + ctxState + ' analyser:' + (sensor.analyser ? 'on' : 'off') +
         procState
@@ -5593,6 +5620,9 @@ function makeInteractive(env) {
       sensorStart(); senseStart(); audioStart();
       E = [0, 0, 0, 0, 0, 0]; waves = []; flashes = [];
       micHpReset(t);
+      // 拍手診断カウンタは枠ごとに数え直す。clapSeq (検出成功) は
+      // 台間連携 /sense の通し番号なのでリセットしない
+      sensor.clapSt.diag = { guard: 0, refractory: 0, rise: 0, flat: 0 };
       engagement = 0; introDoneFor = 0; carolDoneFor = {}; sweepRungFor = {};
       lastPatStep = null; climaxRungFor = {};
       ambientTickSeen = -1; padChordIdx = -1;
@@ -6612,7 +6642,7 @@ function makeInteractive(env) {
    * レンダラプロセス自体が固まる場合はページ内の監視も止まる
    * ため検知できないが、その場合もハートビート途絶として
    * リモコンに現れる。 */
-  var PAGE_VERSION = '3.4.5';
+  var PAGE_VERSION = '3.4.6';
   var WD_STALL_MS = 15000;        // 描画が止まったと判定する時間
   var WD_ERR_BURST = 3;           // 60秒にこの回数以上の未捕捉エラーで復旧
   var WD_ERR_WINDOW_MS = 60000;
@@ -6654,6 +6684,10 @@ function makeInteractive(env) {
         payload.micHpLocked = diag.micHpLocked;
         payload.micLevel = diag.micLevel;
         payload.clapCount = diag.clapCount;
+        payload.clapGuardCount = diag.clapGuardCount;
+        payload.clapRefractoryCount = diag.clapRefractoryCount;
+        payload.clapRiseCount = diag.clapRiseCount;
+        payload.clapFlatCount = diag.clapFlatCount;
         payload.micStatus = diag.micStatus;
       }
       var body = JSON.stringify(payload);
