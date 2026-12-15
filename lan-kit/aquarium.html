@@ -14,7 +14,7 @@ pre{position:absolute;top:0;left:1em;background:#00131fca;font:16px monospace}
 const canvas=document.querySelector('canvas'), info=document.querySelector('pre');
 const q=new URLSearchParams(location.search), panel=Number(q.get('panel'))||0;
 const low=q.get('quality')==='low', overview=panel===0, debug=q.get('debug')==='1';
-let renderedAt=0;
+let renderedAt=0,cameraDebug=false;
 const initialWater=document.documentElement.dataset.water;
 let water=initialWater?JSON.parse(initialWater):{scene:'blue',speed:1,offset:0,glow:1,density:23,fish:5,snails:3,gain:1,waveAt:0};
 const palettes={blue:[1,1,1],lagoon:[.72,1.42,.89],night:[1.8,.43,.72]};
@@ -46,7 +46,8 @@ if(programme){
         water=state.aquarium;
         if(resize6)resize();
       }
-      if(panel&&gl&&state.aquariumDebug)reportMetrics();
+      cameraDebug=!!state.aquariumDebug;
+      if(panel&&gl&&cameraDebug)reportMetrics();
       if(panel&&Date.now()-lastReport>10000){
         lastReport=Date.now();
         const failed=!renderedAt || Date.now()-renderedAt>15000;
@@ -891,7 +892,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=2';
+ tracker.src='head/view.js?v=3';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  document.head.appendChild(tracker);
 }

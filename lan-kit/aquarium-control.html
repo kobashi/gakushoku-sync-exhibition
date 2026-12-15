@@ -34,10 +34,23 @@
 <details id="diag">
 <summary>デバッグモード　視点・6台の負荷</summary>
 <p>緑枠は採用中のカメラ。各台をタップすると、その台の検出位置を拡大表示します。</p>
-<canvas id="map" width="900" height="550" aria-label="全体の共有視点と選択したカメラの頭の位置"></canvas>
+<canvas id="map" width="900" height="770" aria-label="全体の共有視点と選択したカメラの頭の位置"></canvas>
 <output id="target">接続中…</output>
 <button id="follow">採用カメラに追従</button>
 <label>拡大 <select id="zoom"><option value="1">1倍</option><option value="2">2倍</option></select></label>
+<fieldset id="mount" style="margin:14px 0;border:1px solid #41607d;border-radius:10px">
+<legend>カメラの上下角補正</legend>
+<label>対象 <select id="mountPanel">
+<option value="All">全6台</option>
+<option value="1">1台目</option><option value="2">2台目</option><option value="3">3台目</option>
+<option value="4">4台目</option><option value="5">5台目</option><option value="6">6台目</option>
+</select></label>
+<strong id="degrees"></strong>
+<input id="pitch" type="range" min="-30" max="30" step="1" aria-label="上下角（度）" style="width:100%;padding:0;height:32px;margin:4px 0">
+<div class="grid"><button id="pitchDown">−1°</button><button id="level">水平 0°</button><button id="pitchUp">＋1°</button></div>
+<p>本体を上に向けたら＋、下に向けたら−。操作すると保存されます。黄色の破線は水平の目安です。</p>
+<p>カメラの向きは手で調整します。立つと顔が切れる場合は本体を少し上に向け、着席時と立位の両方で確認してください。</p>
+</fieldset>
 <div id="stations"></div>
 <p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
 <p>「顔」は直近5秒の顔候補あり／処理回数です。0/0は入力待ちです。各カードのYuNet／picoは実際の検出方式です。YuNetの起動に失敗するとpicoに切り替わります。距離は顔の幅16cm・水平画角60°を仮定した目安です。顔の大きさや画角で誤差が出ます。カメラ画像は送信しません。</p>
@@ -146,13 +159,46 @@ const camLabel={off:'停止',starting:'準備中',ready:'使用可',yunet:'YuNet
  unavailable:'利用不可',denied:'許可なし',busy:'使用中・読取不可',missing:'機器なし',
  disconnected:'切断',detector:'検出器エラー',error:'起動エラー'};
 let chosen=0,lastDiag=null,reading=false,edgeSetting=null;
+const mount=document.getElementById('mount'),mountPanel=document.getElementById('mountPanel');
+const pitch=document.getElementById('pitch'),degrees=document.getElementById('degrees');
+const angleText=n=>n===0?'水平 0°':(n>0?'上 ＋':'下 −')+Math.abs(n)+'°';
+let sliding=false;
+function reflectPitch(){
+ const s=state?.aquarium;
+ mount.disabled=savingContent||s?.pitch1===undefined;
+ if(mount.disabled||sliding)return;
+ const all=mountPanel.value==='All';
+ const mixed=all&&cards.some((_,i)=>s['pitch'+(i+1)]!==s.pitch1);
+ const value=all?s.pitch1:s['pitch'+mountPanel.value];
+ pitch.value=mixed?0:value;
+ degrees.textContent=mixed?'台ごとに設定中':angleText(value);
+}
+function selectMount(id){
+ mountPanel.value=String(id);sliding=false;reflectPitch();
+}
+mountPanel.onchange=()=>{
+ chosen=Number(mountPanel.value)||0;
+ selectMount(mountPanel.value);showDebug(lastDiag);
+};
+pitch.oninput=()=>{sliding=true;degrees.textContent=angleText(+pitch.value)};
+pitch.onpointercancel=()=>{sliding=false;reflectPitch()};
+function setPitch(value){
+ sliding=false;
+ value=Math.min(30,Math.max(-30,value));
+ pitch.value=value;degrees.textContent=angleText(value);
+ sendWater({cmd:'aquarium.set',key:'pitch'+mountPanel.value,value});
+}
+pitch.onchange=()=>setPitch(+pitch.value);
+document.getElementById('pitchDown').onclick=()=>setPitch(+pitch.value-1);
+document.getElementById('pitchUp').onclick=()=>setPitch(+pitch.value+1);
+document.getElementById('level').onclick=()=>setPitch(0);
 const cards=Array.from({length:6},(_,i)=>{
  const btn=document.createElement('button');
- btn.onclick=()=>{chosen=i+1;showDebug(lastDiag)};
+ btn.onclick=()=>{chosen=i+1;selectMount(chosen);showDebug(lastDiag)};
  document.getElementById('stations').appendChild(btn);
  return btn;
 });
-follow.onclick=()=>{chosen=0;showDebug(lastDiag)};
+follow.onclick=()=>{chosen=0;selectMount("All");showDebug(lastDiag)};
 zoom.onchange=()=>showDebug(lastDiag);
 applyEdge.onclick=()=>{
  if(edge.value===''||!edge.reportValidity())return;
@@ -162,6 +208,7 @@ limitBtns.forEach((btn,i)=>btn.onclick=()=>sendWater({cmd:'aquarium.set',key:'he
 function configureDebug(active){
  diagnostics.hidden=!active;
  if(!active){diag.open=false;return}
+ reflectPitch();
  const settings=state.aquarium;
  if(edgeSetting!==settings.bezel){
    edgeSetting=settings.bezel;
@@ -175,7 +222,7 @@ function configureDebug(active){
 }
 function distance(size){return Math.round(8/(size*Math.tan(Math.PI/6)))}
 function showDebug(data){
- ctx.clearRect(0,0,900,550);
+ ctx.clearRect(0,0,900,770);
  const {faces={},stats={},owner,eye,camera}=data||{};
  const p=chosen||owner||1,face=faces[p];
  cards.forEach((btn,i)=>{
@@ -199,26 +246,34 @@ function showDebug(data){
    text(String(i+1),35+i*143,105);
  }
  if(eye[3]>.01)dot(Math.min(870,Math.max(30,24+eye[0]*143)),96,14,green);
- const scale=Number(zoom.value);
- text(p+'台目　'+(face?'約 '+distance(face[2])+' cm':'検出なし')+'　×'+scale,24,181);
- ctx.save();ctx.beginPath();ctx.rect(22,205,856,321);ctx.clip();
- ctx.fillStyle='#10273d';ctx.fillRect(22,205,856,321);
+ const scale=Number(zoom.value),box=data.boxes?.[p];
+ const aspect=stats[p]?.aspect||16/9;
+ const tilt=state?.aquarium?.['pitch'+p]||0;
+ const top=box?Math.round(100*(box[1]-box[3]/2)):null;
+ const bottom=box?Math.round(100*(1-box[1]-box[3]/2)):null;
+ text(p+'台目　'+(face?'約 '+distance(face[2])+' cm':'検出なし')+'　×'+scale+'　'+angleText(tilt),24,181);
+ // Fit the whole camera frame at 1x. Keep its coordinates independent of tilt.
+ const w=Math.min(856,490*aspect),h=w/aspect,cx=450,cy=452;
+ ctx.save();ctx.beginPath();ctx.rect(cx-w/2,cy-h/2,w,h);ctx.clip();
+ ctx.fillStyle='#10273d';ctx.fillRect(cx-w/2,cy-h/2,w,h);
  ctx.strokeStyle='#41607d';ctx.lineWidth=2;
  for(let i=-4;i<=4;i++){
-   ctx.beginPath();ctx.moveTo(450+i*85,205);ctx.lineTo(450+i*85,526);ctx.stroke();
-   ctx.beginPath();ctx.moveTo(22,365+i*85);ctx.lineTo(878,365+i*85);ctx.stroke();
+   ctx.beginPath();ctx.moveTo(cx+i*w/8,cy-h/2);ctx.lineTo(cx+i*w/8,cy+h/2);ctx.stroke();
+   ctx.beginPath();ctx.moveTo(cx-w/2,cy+i*h/8);ctx.lineTo(cx+w/2,cy+i*h/8);ctx.stroke();
  }
- if(face){
-   const pitch=.476*(1+2*(stats[p]?.bezel??Number(edge.value))/1920);
-   const px=850*scale*face[2]*pitch/.16;
-   const x=Math.min(857,Math.max(43,450+(face[0]-p+.5)*px));
-   const y=Math.min(505,Math.max(226,365+face[1]*px));
-   const r=425*scale*face[2];
+ const horizon=cy+scale*w*.5*Math.tan(tilt*Math.PI/180)/Math.tan(Math.PI/6);
+ ctx.strokeStyle='#ffcf87';ctx.setLineDash([15,10]);ctx.lineWidth=4;
+ ctx.beginPath();ctx.moveTo(0,horizon);ctx.lineTo(900,horizon);ctx.stroke();ctx.setLineDash([]);
+ if(box){
+   const x=cx+(box[0]-.5)*w*scale,y=cy+(box[1]-.5)*h*scale;
    ctx.strokeStyle=p===owner?green:'#95caff';ctx.lineWidth=5;
-   ctx.beginPath();ctx.ellipse(x,y,r,r*1.19,0,0,2*Math.PI);ctx.stroke();
-   dot(x,y,11,ctx.strokeStyle);
+   ctx.beginPath();ctx.ellipse(x,y,box[2]*w*scale/2,box[3]*h*scale/2,0,0,2*Math.PI);ctx.stroke();
+   dot(x,y,10,ctx.strokeStyle);
  }
  ctx.restore();
+ const nearEdge=box&&Math.min(top,bottom)<6;
+ text(box?'顔の余白　上 '+top+'%　下 '+bottom+'%'+(nearEdge?'　端に注意':''):
+      face?'画角データ待ち':'顔を画面に入れてください',24,744,nearEdge?'#ffcf87':green);
  output.textContent=!camera?'「視差あり」で追跡を開始':owner?
    '共有位置 '+eye[0].toFixed(2)+' 台分　追従率 '+Math.round(eye[3]*100)+'%':'顔の検出を待っています';
 }

@@ -236,3 +236,36 @@ class Selection(unittest.TestCase):
             self.server['handle_post'](req)
             self.assertEqual(req.code, code)
         self.assertEqual(debug()['stats']['1']['hits'], 19)
+
+    def test_camera_mount_angles(self):
+        self.select('aquarium-camera')
+        keys = ['pitch%d' % i for i in range(1, 7)]
+        def angles():
+            water = self.server['ctl_snapshot']()['aquarium']
+            return [water[k] for k in keys]
+        def put(key, value):
+            self.server['ctl_command'](dict(cmd='aquarium.set', key=key, value=value))
+        self.assertEqual(angles(), [0]*6)
+        put('pitchAll', 10)
+        put('pitch6', -2)
+        for key, value in [('pitch7', 5), ('pitch3', True), ('pitchAll', 31), ('pitch2', -31)]:
+            with self.assertRaises(ValueError):
+                put(key, value)
+        self.start()
+        self.assertEqual(angles(), [10]*5+[-2])
+        put('pitchAll', 0)
+        self.assertEqual(angles(), [0]*6)
+
+    def test_debug_box_separate_from_world_position(self):
+        self.select('aquarium-camera')
+        debug = self.server['aquarium_debug']
+        with patch('time.time', return_value=1000):
+            debug()
+            for box, status in [([.5, .1, .08, .12], 200), ([1, -1, 0, 0], 400), ([.5], 400)]:
+                req = Request('/aquarium-view', dict(panel=4, face=[0, -.7, .08], box=box))
+                self.server['handle_post'](req)
+                self.assertEqual(req.code, status)
+            self.assertEqual(debug()['boxes']['4'], [.5, .1, .08, .12])
+            self.assertEqual(debug()['faces']['4'], [3.5, -.7, .08])
+        with patch('time.time', return_value=1001):
+            self.assertFalse(debug()['boxes'])

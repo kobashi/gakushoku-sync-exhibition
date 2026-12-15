@@ -37,7 +37,7 @@ async function yunet(){
                        Math.abs(a.y-b.y)<(a.height+b.height)*.29))continue;
       faces.push(a);
     }
-    return faces.sort((a,b)=>b.width-a.width).slice(0,6).map(f=>[f.x/w,f.y/h,f.width/w]);
+    return faces.sort((a,b)=>b.width-a.width).slice(0,6).map(f=>[f.x/w,f.y/h,f.width/w,f.height/h]);
   };
 }
 
@@ -54,7 +54,7 @@ async function cascade(){
         {shiftfactor:.085,minsize:18,maxsize:h-2,scalefactor:1.13});
     return pico.cluster_detections(hits,.25)
       .filter(b=>b[3]>12).sort((a,b)=>b[2]-a[2]).slice(0,6)
-      .map(([y,x,size])=>[x/w,y/h,size/w]);
+      .map(([y,x,size])=>[x/w,y/h,size/w,size/h]);
   };
 }
 

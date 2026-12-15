@@ -32,7 +32,7 @@
     const best=old&&old[2]*1.12>=stable[0][2]?old:stable[0];
     // Small width errors at 2 m amplify lateral jitter in the shared pose.
     const size=best===old ? .6*lock[2]+.4*best[2]:best[2];
-    lock=[best[0],best[1],size];observed=now;
+    lock=[best[0],best[1],size,best[3]];observed=now;
   }
   function observation(){
     if(!lock||performance.now()-observed>260)return null;
@@ -40,7 +40,14 @@
     // Convert face widths to pitches using the actual hidden screen gap.
     const ratio=.16/(.476*step/(1920/1080));
     const clamp=(v,max)=>Math.max(-max,Math.min(max,v));
-    return [clamp(sign*(x-.5)*ratio/s,2),clamp((y-.5)*ratio*sample.height/sample.width/s,1),
+    // Rotate the camera ray back to the horizontal reference (image Y is down).
+    const pitch=(water['pitch'+panel]||0)*Math.PI/180;
+    const focal=.5/Math.tan(Math.PI/6);
+    const dy=(y-.5)*sample.height/sample.width;
+    const height=(dy*Math.cos(pitch)-focal*Math.sin(pitch))*ratio/s;
+    // Avoid flattening vertical movement above one panel pitch.
+    const vertical=Math.abs(height)<=.5?height:Math.sign(height)*(.5+.5*Math.tanh(2*Math.abs(height)-1));
+    return [clamp(sign*(x-.5)*ratio/s,2),vertical,
             Math.min(1,Math.max(.04,s*calibration))].map(v=>+v.toFixed(4));
   }
   function closeCamera(){
@@ -53,11 +60,12 @@
     if(!navigator.mediaDevices?.getUserMedia){camera=isSecureContext?'unavailable':'insecure';return}
     try{
       stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
-        width:{ideal:640},height:{ideal:360},frameRate:{ideal:10,max:15}}});
+        // Prefer full native frames to a browser-cropped wide frame.
+        width:{ideal:640},height:{ideal:480},resizeMode:{ideal:'none'},frameRate:{ideal:10,max:15}}});
       if(stopped){closeCamera();return}
       video.srcObject=stream;await video.play();
       sample.width=384;sample.height=Math.round(384*video.videoHeight/video.videoWidth);
-      worker=new Worker('head/detect.js?v=2'+(requested==='pico'?'&engine=pico':''));
+      worker=new Worker('head/detect.js?v=3'+(requested==='pico'?'&engine=pico':''));
       const failure=()=>{camera='detector';closeCamera()};
       worker.onerror=failure;
       worker.onmessage=({data})=>{
@@ -96,8 +104,11 @@
     if(stopped)return;
     const begin=performance.now();
     try{
+      const face=observation();
+      // Raw frame geometry is independent of pitch compensation and zoom.
+      const box=face&&cameraDebug&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>+v.toFixed(4)):undefined;
       const res=await fetch('/aquarium-view',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({panel,face:observation()}),signal:AbortSignal.timeout(500)});
+        body:JSON.stringify({panel,face,box}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
       const {now,eye}=await res.json();
       if(!Array.isArray(eye)||eye.length!==4||!eye.every(Number.isFinite))throw Error('eye');
@@ -130,7 +141,7 @@
   };
   window.cameraMetrics=()=>{
     trimResults(performance.now());
-    return {camera,link:Number(link),detect:Math.min(detect,60000),
+    return {camera,link:Number(link),aspect:sample.width?+(sample.width/sample.height).toFixed(5):undefined,detect:Math.min(detect,60000),
       hits:results.filter(r=>r.hit).length,checks:results.length};
   };
   window.aquariumStatus=()=> '  cam '+camera+' '+(observation()?'face':'—')+

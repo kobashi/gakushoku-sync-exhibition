@@ -638,6 +638,12 @@ WATER_OPTIONS = {
 }
 
 
+# Optical axis pitch per iMac. Positive angles point above the horizon.
+PITCH_KEYS = tuple("pitch%d" % n for n in range(1, 7))
+PITCH_VALUES = (0,) + tuple(range(1, 31)) + tuple(range(-30, 0))
+WATER_OPTIONS.update(dict.fromkeys(PITCH_KEYS, PITCH_VALUES))
+
+
 def _water_defaults():
     return dict((k, choices[0]) for k, choices in WATER_OPTIONS.items())
 
@@ -678,10 +684,12 @@ def _water_command(cmd, data):
             new = _water_defaults()
         else:
             key, value = data.get("key"), data.get("value")
-            if not _valid_option(key, value):
+            keys = PITCH_KEYS if key == "pitchAll" else (key,)
+            if not _valid_option(keys[0], value):
                 raise ValueError("invalid aquarium option")
             new = dict(WATER)
-            new[key] = value
+            for setting in keys:
+                new[setting] = value
         _save_selection(CONTENT, new, CAMERA_PREF)
         # Keep simulated time continuous when changing the common playback rate.
         WATER_OFFSET += now * (WATER["speed"] - new["speed"])
@@ -968,6 +976,7 @@ def _send_json(handler, code, obj):
 # Clients submit one locally confirmed candidate. No image or persistent ID.
 class Viewpoint(object):
     def __init__(self):
+        self.boxes = {}
         self.seen = {}
         self.owner = None
         self.last = 0
@@ -976,14 +985,16 @@ class Viewpoint(object):
         self.tick = 0
         self.eye = [3., 0., 0., 0.]
 
-    def update(self, now, panel, face):
+    def update(self, now, panel, face, box=None):
         if now < self.tick or now - self.tick > 3000:
             self.__init__()
         dt = min(150, now - self.tick)
         self.tick = now
         if face:
             self.seen[panel] = (now, face)
+            self.boxes[panel] = box
         self.seen = dict((k, v) for k, v in self.seen.items() if now-v[0] < 380)
+        self.boxes = dict((k, self.boxes[k]) for k in self.seen if self.boxes.get(k))
         if self.seen:
             best = max(self.seen, key=lambda k: self.seen[k][1][2])
             active = self.seen.get(self.owner)
@@ -1042,7 +1053,8 @@ def aquarium_debug():
                          if 0 <= now-at < 380)
         stats = dict((str(p), m) for p, (at, m) in METRICS.items()
                      if 0 <= now-at < 4000)
-        return dict(camera=camera, faces=faces, stats=stats,
+        boxes = dict((str(p), box) for p, box in VIEW.boxes.items() if str(p) in faces)
+        return dict(camera=camera, faces=faces, boxes=boxes, stats=stats,
                     owner=VIEW.owner if tracking and now-VIEW.last < 700 else None,
                     eye=list(VIEW.eye) if tracking else [3., 0., 0., 0.])
 
@@ -1058,6 +1070,8 @@ def handle_metrics(handler):
                   "bezel": (0, 160), "renderer": (-1, 650), "link": (0, 1),
                   "detect": (0, 60000)}
         # Older diagnostics clients omit the rolling detector counts.
+        if isinstance(data, dict) and "aspect" in data:
+            limits["aspect"] = (.25, 4)
         if isinstance(data, dict) and ("hits" in data or "checks" in data):
             limits.update(hits=(0, 60), checks=(0, 60))
         if not isinstance(data, dict) or set(data) != set(limits) | {"camera"}:
@@ -1090,9 +1104,14 @@ def handle_view(handler):
         if not 0 < length <= 256:
             raise ValueError()
         data = json.loads(handler.rfile.read(length).decode("utf-8"))
-        if not isinstance(data, dict) or set(data) != set(("panel", "face")):
+        if not isinstance(data, dict) or set(data) - {"panel", "face", "box"}:
             raise ValueError()
         panel, face = data["panel"], data["face"]
+        box = data.get("box")
+        if box is not None and (face is None or not isinstance(box, list) or len(box) != 4
+                                or not all(_is_number(v) and 0 <= v <= hi for v, hi in
+                                           zip(box, (1, 1, 1, 1.2)))):
+            raise ValueError()
         if type(panel) is not int or panel not in range(1, 7):
             raise ValueError()
         if face is not None:
@@ -1105,7 +1124,7 @@ def handle_view(handler):
         _send_json(handler, 400, {"error": "bad observation"})
         return
     with VIEW_LOCK:
-        snap = VIEW.update(int(time.time()*1000), panel, face)
+        snap = VIEW.update(int(time.time()*1000), panel, face, box)
     _send_json(handler, 200, snap)
 
 
