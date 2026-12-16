@@ -4,6 +4,10 @@
 
 統合版 v3.8.0 ／ クリスマス v3.5.1 ／ 漂光 第6版 ／ [共同開発とブランチ運用](DEVELOPMENT.md) ／ [AI向け作業指針](AGENTS.md)
 
+## 外部ウォッチドッグ（実機検証前）
+
+[各台の監視と復旧手順](watchdog/README.md) ／ [Museの提案と台2の経緯](docs/external-watchdog-proposal.md)
+
 ## LAN版のコンテンツ選択
 
 [展示切替](http://192.168.211.4:8000/control) で再生する作品を選び、[クリスマス専用](http://192.168.211.4:8000/control/christmas) と [漂光専用](http://192.168.211.4:8000/control/aquarium) のリモコンでそれぞれ操作します。漂光の視差は専用リモコンで切り替えます。左端のiMacが選択を保存し、従来のスケジュール起動時にも適用します。[更新手順](lan-kit/README.md) と [漂光の試写・カメラ設定](lan-kit/AQUARIUM.md) を参照してください。

@@ -469,6 +469,11 @@ def _seq_load():
 # サーバ機側で生成されるファイルで、キット zip には含めない。
 CLIENT_LOG_FILE = os.path.join(HERE, "client.log")
 CLIENT_LOG_MAX_BYTES = 2 * 1024 * 1024   # 超えたら client.log.1 へ回す
+# Browser observations and external recovery reports must never refresh each other.
+WATCHDOG_EPOCH = int(time.time()*1000)
+WATCHDOGS = {}
+WATCHDOG_EVENTS = ("watching", "disabled", "outside", "grace", "reload",
+                   "reload-failed", "restart", "restart-failed", "recovered", "limited")
 CLIENT_LOG_TYPES = ("boot", "error", "watchdog", "watchdog-suppressed")
 CLIENT_BODY_MAX = 16384                  # POST 本文の上限 (バイト)
 CLIENT_LOCK = threading.Lock()
@@ -558,10 +563,37 @@ def _client_diagnostics(data):
     return diag
 
 
+def external_watchdog_store(data):
+    panel, event = data.get("panel"), data.get("event")
+    delay, attempts = data.get("staleSeconds"), data.get("restarts")
+    if (type(panel) is not int or not 1 <= panel <= 6 or event not in WATCHDOG_EVENTS
+            or type(delay) is not int or not 0 <= delay <= 86400
+            or type(attempts) is not int or not 0 <= attempts <= 3):
+        raise ValueError("bad watchdog report")
+    now = int(time.time()*1000)
+    with CLIENT_LOCK:
+        key = str(panel)
+        info = WATCHDOGS.get(key, {})
+        previous = info.get("event")
+        info.update(at=now, event=event, staleSeconds=delay, restarts=attempts)
+        WATCHDOGS[key] = info
+        if event in ("watching", "disabled", "outside", "grace") or (
+                event == "limited" and previous == event):
+            return
+        rec = dict(at=now, type="external-watchdog", panel=panel, event=event,
+                   staleSeconds=delay, restarts=attempts, reason="%s (%ds)" % (event, delay))
+        info["lastEvent"] = rec
+        CLIENT_LOGS.insert(0, rec)
+        del CLIENT_LOGS[CLIENT_LOGS_KEEP:]
+        _client_log_append(rec)
+
+
 def client_log_store(data):
     """POST /clientlog を適用する。不正な内容は ValueError (→ 400)。
     ハートビートは最終受信の更新のみで、ファイルには書かない。"""
     typ = data.get("type")
+    if typ == "external-watchdog":
+        return external_watchdog_store(data)
     if typ != "heartbeat" and typ not in CLIENT_LOG_TYPES:
         raise ValueError("bad type")
     panel = data.get("panel")
@@ -585,6 +617,7 @@ def client_log_store(data):
         if errors is not None:
             info["errors"] = errors
         if typ == "heartbeat":
+            info["heartbeatAt"] = now
             # 旧クライアントへ戻った場合に古い診断値を残さない。
             # 今回のハートビートに無い診断項目は消す
             for key in CLIENT_DIAG_KEYS:
@@ -721,7 +754,7 @@ def _content_load():
 
 
 def _select_content(name, switch=False, camera_only=False):
-    global CONTENT, WAVE_AT, CAMERA_PREF
+    global CONTENT, WAVE_AT, CAMERA_PREF, WATCHDOG_EPOCH
     with CTL_LOCK:
         if camera_only and CONTENT == "christmas":
             raise ValueError("aquarium inactive")
@@ -736,6 +769,8 @@ def _select_content(name, switch=False, camera_only=False):
         _save_selection(name, WATER, camera)
         if name == "christmas":
             WAVE_AT = 0
+        if name != CONTENT:
+            WATCHDOG_EPOCH = int(time.time()*1000)
         CONTENT, CAMERA_PREF = name, camera
 
 
@@ -743,6 +778,7 @@ def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
         content = CONTENT
+        watchdog_epoch = WATCHDOG_EPOCH
         camera = CAMERA_PREF
         aquarium = dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT)
         exhibit = dict(CTL["exhibit"])
@@ -761,9 +797,11 @@ def ctl_snapshot():
             "reload": SEQ["reload"]}
     with CLIENT_LOCK:
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
+        watchdogs = dict((p, dict(v)) for p, v in WATCHDOGS.items())
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
     return {"now": now, "content": content, "exhibit": exhibit, "inter": inter,
             "camera": camera, "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
+            "watchdogEpoch": watchdog_epoch, "watchdogs": watchdogs,
             "clients": clients, "clientLogs": client_logs}
 
 
