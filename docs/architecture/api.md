@@ -14,6 +14,8 @@
 | POST /clientlog | 稼働報告と障害ログ。画像や生の顔枠をログに含めない |
 | GET・POST /sense | クリスマスのセンサー集約。漂光の視点とは別系統 |
 
+外部監視の追加更新では /state に watchdogEpoch、watchdogs と台別の heartbeatAt を追加する。POST /clientlog の external-watchdog は表示ページの心拍を更新しない。[更新内容と互換性](../../watchdog/README.md)を参照。
+
 ## 制御の例
 
 各行が独立したリクエスト。プレビュー開始前に視差と診断を有効にする。

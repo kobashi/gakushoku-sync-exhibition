@@ -14,6 +14,8 @@
 | 顔の検出から再捕捉までを調べる | [追跡](aquarium/tracking.md)・[三角測量](aquarium/triangulation.md) |
 | 変更を引き継ぎ、統合する | [共同開発](development/workflow.md)・[変更履歴](development/changelog.md) |
 
+[外部ウォッチドッグの設置・台2での復旧試験](../watchdog/README.md) は三角測量版への追加更新。
+
 ## 検証状況
 
 | 項目 | 開発環境 | 現場 |
