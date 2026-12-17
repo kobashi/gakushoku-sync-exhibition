@@ -19,6 +19,15 @@ launchctl load ~/Library/LaunchAgents/com.kobashi.syncexhibition.plist
 
 4. クリスマス専用リモコンを開き直し、稼働状況モニタで心拍を確認する。既存の両展示が送る heartbeat をそのまま利用する。公式の v3.8.0 に漂光の開発版を導入する必要はない。
 
+## 導入前の確認・guard.py が見つからないとき
+
+第3版では、展開先の最上位で台1なら `bash watchdog/install.sh check 1`、台2なら `bash watchdog/install.sh check 2` と入力する。check は読み取り専用。番犬を設置する前でも台番号を付けると、起動スクリプトや台1の boot.html、稼働中のサーバが番犬対応かを確認できる。未導入なら最後に install が必要と表示し終了コード1を返す。
+
+- 「展開先に不足」やZIP直下のファイルがない場合は、ZIPを新しい場所へ丸ごと展開する。
+- 「インストール先に不足」は、そのログインユーザーへの設置が未完了。guard.py だけを手動でコピーせず、続いて表示される原因を解消して同じ台の install を実行する。
+- watchdogEpoch がない場合、稼働中の同期サーバを確認する。ファイルを更新済みなら台1で同期サーバを再起動する。第2版でサーバ更新済みの場合、第3版でサーバを再度上書きする必要はない。
+- 「Installed:」の表示後に再度 check し、LaunchAgent 登録済みと panel の番号を確認する。enabled は監視時間内、outside は時間外、disabled は保守中。heartbeatAgeSec=missing はブラウザの心拍未着を示す。
+
 ## 2　各台で個別に設置する
 
 ZIPの内容を各台に展開し、同じく展開先の最上位で実行する。ログイン中の展示ユーザーで操作し、sudoは使わない。同期サーバの起動を先に確認する。

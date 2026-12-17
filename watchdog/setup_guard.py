@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Install a separate user LaunchAgent. Never modify the server agent or Automator."""
 from __future__ import print_function
+import datetime
 import os
 import plistlib
 import re
@@ -38,12 +39,18 @@ def settings(panel, start, end, days):
 def kiosk(config):
     server = config["panel"] == 1
     name = "chrome-kiosk-v3-server.zsh" if server else "chrome-kiosk-v3.zsh"
-    with open(os.path.join(HERE, "..", name), "rb") as f:
+    template = os.path.join(HERE, "..", name)
+    if not os.path.isfile(template):
+        raise ValueError("ZIP直下の %s がありません。watchdog フォルダを含むZIP全体を再展開してください。" % name)
+    with open(template, "rb") as f:
         script = f.read()
     if server:
-        with open(os.path.join(HOME, "sync-exhibition", "boot.html"), "rb") as f:
+        boot = os.path.join(HOME, "sync-exhibition", "boot.html")
+        if not os.path.isfile(boot):
+            raise ValueError("台1の起動ページがありません。展示ユーザーと設置場所を確認してください " + boot)
+        with open(boot, "rb") as f:
             if config["url"].encode("ascii") not in f.read():
-                raise ValueError("check boot.html TARGET for panel 1")
+                raise ValueError("boot.html の TARGET を確認してください。期待するURL " + config["url"])
     else:
         if script.count(b'URL="https://example.com"') != 1:
             raise ValueError("expected the original kiosk template")
@@ -63,9 +70,49 @@ def unload():
             subprocess.check_call(["/bin/launchctl", "unload", PLIST])
 
 
+def server_check(config):
+    try:
+        data = guard.request(config)
+    except Exception as e:
+        raise ValueError("台1の http://%s/state に接続できません。同期サーバとLANを確認してください (%s)" %
+                         (config["host"], type(e).__name__))
+    if not isinstance(data, dict) or "watchdogEpoch" not in data:
+        raise ValueError("稼働中のサーバが番犬未対応です (watchdogEpoch なし)。台1の sync-server.py の更新と同期サーバ再起動を確認してください。")
+    return guard.observation(data, config["panel"])
+
+
+def check(panel=None):
+    # Do not run guard.py from an incomplete installation or trigger recovery.
+    path = os.path.join(DEST, "settings.json")
+    saved = guard.read_json(path) if os.path.isfile(path) else None
+    if saved and panel and str(saved["panel"]) != panel:
+        raise ValueError("指定台と既存設定が異なります。登録済みの台番号 %s" % saved["panel"])
+    number = str(saved["panel"]) if saved else panel
+    print("確認先", DEST)
+    missing = [name for name in ("guard.py", "settings.json", "kiosk.zsh", "reload.applescript")
+               if not os.path.isfile(os.path.join(DEST, name))]
+    if missing:
+        print("未導入または導入途中。インストール先に不足", ", ".join(missing))
+    # The default panel is used only to probe the server schema, never to install.
+    config = saved or settings(number or "1", "00:00", "23:59", "1234567")
+    if number:
+        kiosk(config)
+        print("起動ファイル確認済み", config["url"])
+    now, _, beat = server_check(config)
+    print("同期サーバは番犬対応済み", config["host"])
+    if number:
+        print("panel=%d heartbeatAgeSec=%s" % (config["panel"], (now-beat)//1000 if beat else "missing"))
+    if missing or not os.path.isfile(PLIST):
+        raise ValueError("展示用のログインユーザーで install を実行してください。書式 bash watchdog/install.sh install %s HH:MM HH:MM 曜日" % (number or "台番号"))
+    if subprocess.call(["/bin/launchctl", "list", LABEL], stdout=subprocess.PIPE) != 0:
+        raise ValueError("番犬のLaunchAgentが未登録です。同じ設定で install を再実行してください。")
+    status = guard.permitted(config, datetime.datetime.now(), os.path.join(DEST, "disabled"))
+    print("LaunchAgent 登録済み status=%s" % (status or "enabled"))
+
+
 def install(config):
     script = kiosk(config)
-    guard.observation(guard.request(config), config["panel"])
+    server_check(config)
     for path in (DEST, os.path.dirname(PLIST), os.path.dirname(guard.LOG)):
         if not os.path.isdir(path):
             os.makedirs(path)
@@ -96,8 +143,8 @@ def main(args):
     paused = os.path.join(DEST, "disabled")
     if len(args) == 5 and args[0] == "install":
         install(settings(*args[1:]))
-    elif args == ["check"]:
-        subprocess.check_call([sys.executable, "-B", os.path.join(DEST, "guard.py"), "check"])
+    elif args == ["check"] or (len(args) == 2 and args[0] == "check"):
+        check(args[1] if len(args) == 2 else None)
     elif args == ["pause"]:
         with open(paused, "a"):
             pass
@@ -114,4 +161,8 @@ def main(args):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except (IOError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
+        print("確認が必要です", str(e), file=sys.stderr)
+        sys.exit(1)
