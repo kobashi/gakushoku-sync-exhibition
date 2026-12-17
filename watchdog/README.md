@@ -8,7 +8,7 @@
 
 配布ZIPを展開し、watchdog と2本の chrome-kiosk-v3 スクリプトがあるフォルダでターミナルを開く。ZIPのフォルダ構成を維持する。台1の配信フォルダの外に置く。
 
-1. 台1で `bash watchdog/which-server.sh` を実行する。読取専用。正式な統合版 v3.8.0 なら server-v3.8.0、三角測量版 a43e76f なら server-triangulation を使う。判定できない版では先に既存の変更点を確認する。
+1. 台1で `bash watchdog/which-server.sh` を実行する。読取専用。判定結果のフォルダ名を使用する。旧ZIPとは混ぜず、新版を別の場所へ一式展開する。未登録の版は上書きせず、表示されたSHA-256とバイト数を共有する。
 2. 展示時間外に `~/sync-exhibition/` を別の場所にバックアップする。選んだフォルダの **sync-server.py と control.html の2ファイルだけ** を台1の同名ファイルへコピーする。既存のJSON・ログ・boot.html・各展示のページを保持する。独自に変更した control.html は上書き前に差分を確認する。
 3. 次の2行で更新した同期サーバを一度だけ再起動する。これは初回導入作業。通常の復旧中に番犬が実行することはない。
 
@@ -72,3 +72,19 @@ bash watchdog/install.sh uninstall
 - 既存の POST /clientlog に type が external-watchdog の報告を追加。panel は1〜6、event は監視・保守・復旧等の状態、staleSeconds は途絶秒数（最大86400）、restarts は直近1時間の再起動試行数。external_watchdog_store はブラウザの at も heartbeatAt も変更しない。通常の状態はメモリのみ。復旧要求・失敗・抑制・復帰を記録する。
 - control.html の稼働状況モニタは両展示中に参照できる。心拍途絶60秒超の停止疑いと外部監視の180秒判定は異なる。番犬自身の報告が120秒を超えて届かない場合は「報告途絶」。旧サーバでは従来の at を使う。
 - 旧展示ページ・旧リモコンの通信形式、選択データ、/time は維持する。旧サーバには新しい監視を登録できない。サーバから任意のコマンドを実行するAPIは追加しない。認証のないHTTPなので信頼できる展示LANに限る。
+
+## 判定結果と収録版
+
+更新するのは台1のサーバと稼働状況モニタだけ。どの版でも既存の展示機能を保持する。サーバが更新済みと表示された場合、同じファイルを再コピーする必要はない。
+
+| 判定結果 | 元の配布版 |
+|---|---|
+| server-v3.8.0 | 統合版v3.8.0、同じサーバを使うv3.7.0 |
+| server-diagnostics | ベゼル・診断 |
+| server-tracking | YuNet |
+| server-angle-reef | 上下角補正、海底連結 |
+| server-roi | モデル入力・検出範囲 |
+| server-zoom | 自動ズーム |
+| server-triangulation | 三角測量 |
+
+判定はファイルのSHA-256を配布版と照合する。UTF-8のBOMとCRLF改行のみ吸収する。任意の独自変更を判定対象に含めない。
