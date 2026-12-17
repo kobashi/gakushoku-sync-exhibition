@@ -131,6 +131,24 @@ class Watchdog(unittest.TestCase):
             self.assertEqual(reports[-1]["staleSeconds"],280)
             self.assertIn("request=restart",Path(guard.LOG).read_text())
 
+    def test_check_before_install_diagnoses_server_without_action(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(setup_guard, 'DEST', d+'/missing'), \
+             patch.object(guard,'request') as request, patch('subprocess.check_call') as call:
+            request.return_value = dict(now=100,content='christmas',clients={})
+            with self.assertRaisesRegex(ValueError, 'watchdogEpoch'):
+                setup_guard.main(['check','2'])
+            request.return_value['watchdogEpoch'] = 1
+            with self.assertRaisesRegex(ValueError, 'install'):
+                setup_guard.main(['check'])
+            self.assertFalse(Path(setup_guard.DEST).exists())
+            call.assert_not_called()
+
+    def test_check_panel_one_requires_local_boot_page(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(setup_guard,'HOME',d), \
+             patch.object(setup_guard,'DEST',d+'/missing'):
+            with self.assertRaisesRegex(ValueError,'boot.html'):
+                setup_guard.main(['check','1'])
+
     def test_install_is_separate_from_server(self):
         with tempfile.TemporaryDirectory() as d, patch.object(setup_guard, 'DEST',d+'/app'), \
              patch.object(setup_guard,'PLIST',d+'/agent.plist'),patch.object(guard,'LOG',d+'/guard.log'), \
@@ -143,6 +161,13 @@ class Watchdog(unittest.TestCase):
             self.assertNotEqual(plist['Label'],'com.kobashi.syncexhibition')
             self.assertIn(self.cfg['url'],Path(d+'/app/kiosk.zsh').read_text())
             cmd.assert_called_once_with(['/bin/launchctl','load',setup_guard.PLIST])
+            with patch('subprocess.call', return_value=0):
+                setup_guard.main(['check'])
+                with self.assertRaisesRegex(ValueError, '登録済みの台番号'):
+                    setup_guard.main(['check', '1'])
+                Path(d+'/app/guard.py').unlink()
+                with self.assertRaisesRegex(ValueError, 'install'):
+                    setup_guard.main(['check','2'])
             setup_guard.main(['pause'])
             self.assertTrue(Path(d+'/app/disabled').exists())
             setup_guard.main(['resume'])

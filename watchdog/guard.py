@@ -63,8 +63,8 @@ def request(config, report=None):
         conn.close()
 
 
-def permitted(config, local):
-    if os.path.exists(PAUSE):
+def permitted(config, local, pause_file=None):
+    if os.path.exists(pause_file or PAUSE):
         return "disabled"
     minute = local.hour*60 + local.minute
     # Leave room for the kiosk launcher's own connection retries before shutdown.
