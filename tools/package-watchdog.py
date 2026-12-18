@@ -37,7 +37,7 @@ def update(original):
 def build(path):
     rows = []
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as kit:
-        for filename in ['chrome-kiosk-v3-server.zsh', 'chrome-kiosk-v3.zsh']:
+        for filename in ['番犬の設定.command', 'chrome-kiosk-v3-server.zsh', 'chrome-kiosk-v3.zsh']:
             kit.write(filename)
         for file in sorted(Path('watchdog').iterdir()):
             if file.is_file() and file.suffix in ('.py','.sh','.md','.applescript'):

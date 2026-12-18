@@ -474,7 +474,7 @@ CLIENT_LOG_MAX_BYTES = 2 * 1024 * 1024   # 超えたら client.log.1 へ回す
 WATCHDOG_EPOCH = int(time.time()*1000)
 WATCHDOGS = {}
 WATCHDOG_EVENTS = ("watching", "disabled", "outside", "grace", "reload",
-                   "reload-failed", "restart", "restart-failed", "recovered", "limited")
+                   "reload-failed", "restart", "restart-failed", "recovered", "limited", "uninstalled")
 CLIENT_LOG_TYPES = ("boot", "error", "watchdog", "watchdog-suppressed")
 CLIENT_BODY_MAX = 16384                  # POST 本文の上限 (バイト)
 CLIENT_LOCK = threading.Lock()

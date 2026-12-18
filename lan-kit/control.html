@@ -251,7 +251,7 @@ function diceResultText(dc) {
 // 停止疑いとして目立たせる (白画面フリーズの検知用)。
 var CLIENT_STALE_MS = 60000;
 var EXTERNAL_EVENTS = {
-  watching:'監視中', disabled:'保守中', outside:'時間外', grace:'猶予中',
+  uninstalled:'登録解除済み', watching:'監視中', disabled:'保守中', outside:'時間外', grace:'猶予中',
   reload:'再読み込み要求', 'reload-failed':'再読み込み失敗', restart:'Chrome再起動要求',
   'restart-failed':'再起動失敗', recovered:'心拍復帰', limited:'回数上限'
 };
@@ -375,7 +375,7 @@ function renderClients() {
     if (wd) {
       var label = document.createElement('span');
       label.className = 'dim';
-      label.textContent = '外部監視 ' + (state.now-wd.at > 120000 ? '報告途絶' : EXTERNAL_EVENTS[wd.event]) +
+      label.textContent = '外部監視 ' + (wd.event !== 'uninstalled' && state.now-wd.at > 120000 ? '報告途絶' : EXTERNAL_EVENTS[wd.event]) +
         ' ／ 再起動 ' + wd.restarts + '回/時' +
         (wd.lastEvent && wd.event !== wd.lastEvent.event ? ' ／ ' + fmtTime(wd.lastEvent.at) + ' ' + EXTERNAL_EVENTS[wd.lastEvent.event] : '');
       div.appendChild(label);
@@ -392,7 +392,7 @@ function renderClients() {
     span.textContent = fmtTime(r.at) + ' 台' + r.panel;
     li.appendChild(span);
     var text = (CLIENT_LOG_LABEL[r.type] || r.type);
-    if (r.type === 'external-watchdog') text += '　' + EXTERNAL_EVENTS[r.event] + '（途絶 ' + r.staleSeconds + '秒）';
+    if (r.type === 'external-watchdog') text += '　' + EXTERNAL_EVENTS[r.event] + (r.event === 'uninstalled' ? '' : '（途絶 ' + r.staleSeconds + '秒）');
     else if (r.reason) text += '：' + r.reason;
     if (r.message) text += '：' + r.message;
     if (r.repeat) text += '（他 ' + r.repeat + ' 件を抑制）';

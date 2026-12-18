@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'watchdog'))
 import guard
 import setup_guard
+import menu
 sys.path.pop(0)
 
 
@@ -195,6 +196,67 @@ class Watchdog(unittest.TestCase):
                     setup_guard.settings(*args)
 
 
+class WatchdogMenu(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.plist = self.root/'watchdog.plist'
+        for obj, key, value in [(setup_guard,'PLIST',str(self.plist)),
+                                (setup_guard,'DEST',str(self.root/'app')),
+                                (guard,'LOG',str(self.root/'watchdog.log'))]:
+            p = patch.object(obj,key,value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_presets_and_custom_input(self):
+        for panel in range(1,7):
+            with patch.object(menu,'dialog',side_effect=[str(panel),'1']):
+                config = menu.choose_config(setup_guard,None)
+                self.assertEqual(config['panel'],panel)
+                self.assertEqual(config['start'],685 if panel==1 else 690)
+                self.assertEqual(config['days'],[1,2,3,4,5])
+        with patch.object(menu,'dialog',side_effect=['2','3','bad','ok','10:00 21:00 67']):
+            config = menu.choose_config(setup_guard,None)
+            self.assertEqual(config['days'],[6,7])
+            self.assertEqual(config['end'],1260)
+
+    def test_menu_install_pause_resume_remove(self):
+        def choose(*answers):
+            with patch.object(menu,'dialog',side_effect=answers):
+                setup_guard.main(['menu'])
+        server = dict(now=1000,watchdogEpoch=1,content='christmas',clients={})
+        with patch.object(guard,'request',return_value=server) as req, \
+             patch('subprocess.call',return_value=0), patch('subprocess.check_call') as cmd:
+            choose('1','2','2','yes','ok')
+            self.assertTrue(self.plist.exists())
+            settings = self.root/'app'/'settings.json'
+            original=settings.read_bytes()
+            choose('2','ok')
+            choose('3','yes','ok')
+            self.assertTrue((self.root/'app'/'disabled').exists())
+            choose('3','yes','ok')
+            self.assertFalse((self.root/'app'/'disabled').exists())
+            choose('4','yes','ok')
+            self.assertFalse(self.plist.exists())
+            self.assertEqual(req.call_args.args[1]['event'],'uninstalled')
+            self.assertEqual(cmd.call_args.args[0],['/bin/launchctl','unload',str(self.plist)])
+            req.reset_mock()
+            setup_guard.main(['uninstall'])
+            req.assert_not_called()
+            choose('1','1','1','yes','ok')
+            self.assertEqual(settings.read_bytes(),original)
+            req.side_effect=OSError('offline')
+            choose('4','yes','ok')
+            self.assertFalse(self.plist.exists())
+
+    def test_cancel_does_nothing(self):
+        with patch.object(menu,'dialog',side_effect=['1','2','1',menu.Cancelled()]), \
+             patch.object(setup_guard,'install') as install:
+            setup_guard.main(['menu'])
+            install.assert_not_called()
+
+
 class ServerReports(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -225,6 +287,12 @@ class ServerReports(unittest.TestCase):
         self.assertEqual(d['watchdogs']['2']['lastEvent']['event'],'restart')
         self.assertEqual(d['clientLogs'][0]['type'],'external-watchdog')
         self.assertEqual(len((self.kit/'client.log').read_text().splitlines()),2)
+
+    def test_removal_does_not_update_heartbeat(self):
+        self.post(type='external-watchdog',event='uninstalled',staleSeconds=0,restarts=0)
+        snapshot=self.s['ctl_snapshot']()
+        self.assertNotIn('2',snapshot['clients'])
+        self.assertEqual(snapshot['watchdogs']['2']['event'],'uninstalled')
 
     def test_switch_epoch(self):
         with patch('time.time',return_value=2000):

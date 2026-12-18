@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import guard
 
@@ -108,6 +109,9 @@ def check(panel=None):
         raise ValueError("番犬のLaunchAgentが未登録です。同じ設定で install を再実行してください。")
     status = guard.permitted(config, datetime.datetime.now(), os.path.join(DEST, "disabled"))
     print("LaunchAgent 登録済み status=%s" % (status or "enabled"))
+    mode = {None:"監視時間内", "outside":"時間外", "disabled":"保守中"}[status]
+    heart = "心拍受信から%d秒" % ((now-beat)//1000) if beat else "心拍未着"
+    return "登録済み　%s　%s" % (mode, heart)
 
 
 def install(config):
@@ -141,7 +145,10 @@ def install(config):
 def main(args):
     os.umask(0o077)
     paused = os.path.join(DEST, "disabled")
-    if len(args) == 5 and args[0] == "install":
+    if args == ["menu"]:
+        import menu
+        menu.open_menu(sys.modules[__name__])
+    elif len(args) == 5 and args[0] == "install":
         install(settings(*args[1:]))
     elif args == ["check"] or (len(args) == 2 and args[0] == "check"):
         check(args[1] if len(args) == 2 else None)
@@ -152,12 +159,24 @@ def main(args):
         if os.path.isfile(paused):
             os.unlink(paused)
     elif args == ["uninstall"]:
+        if not os.path.isfile(PLIST):
+            print("登録はありません。")
+            return
         unload()
-        if os.path.isfile(PLIST):
-            os.unlink(PLIST)
+        os.unlink(PLIST)
+        # Removal works offline and with older servers that lack this event.
+        try:
+            saved = guard.read_json(os.path.join(DEST, "settings.json"))
+            history = os.path.join(DEST, "history.json")
+            attempts = guard.read_json(history).get("restart", []) if os.path.isfile(history) else []
+            guard.request(saved, dict(type="external-watchdog", panel=saved["panel"],
+                          event="uninstalled", staleSeconds=0,
+                          restarts=sum(time.time()-t < 3600 for t in attempts)))
+        except Exception as e:
+            print("登録解除の通知を送れませんでした", type(e).__name__)
         print("Agent removed. Settings and logs retained.")
     else:
-        sys.exit("bash watchdog/install.sh install PANEL HH:MM HH:MM DAYS | check | pause | resume | uninstall")
+        sys.exit("bash watchdog/install.sh menu | install PANEL HH:MM HH:MM DAYS | check | pause | resume | uninstall")
 
 
 if __name__ == "__main__":
