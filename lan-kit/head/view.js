@@ -112,13 +112,19 @@
     const clamp=(v,max)=>Math.max(-max,Math.min(max,v));
     // Rotate the camera ray back to the horizontal reference (image Y is down).
     const pitch=(water['pitch'+panel]||0)*Math.PI/180;
-    const focal=.5/Math.tan(Math.PI/6);
+    const [fov,yaw,mount]=water['lens'+panel]||[60,0,0];
+    const focal=.5/Math.tan(fov*Math.PI/360),a=yaw*Math.PI/180;
     const dy=(y-.5)*video.videoHeight/video.videoWidth;
-    const height=(dy*Math.cos(pitch)-focal*Math.sin(pitch))*ratio/s;
+    const forward=focal*Math.cos(pitch)+dy*Math.sin(pitch);
+    const dx=sign*(x-.5);
+    const lateral=dx*Math.cos(a)+forward*Math.sin(a);
+    const depth=forward*Math.cos(a)-dx*Math.sin(a);
+
+    const height=(dy*Math.cos(pitch)-focal*Math.sin(pitch))*ratio/s-mount/(water.spacing||528);
     // Avoid flattening vertical movement above one panel pitch.
     const vertical=Math.abs(height)<=.5?height:Math.sign(height)*(.5+.5*Math.tanh(2*Math.abs(height)-1));
-    return [clamp(sign*(x-.5)*ratio/s,2),vertical,
-            Math.min(1,Math.max(.04,s*calibration))].map(v=>+v.toFixed(4));
+    return [clamp(lateral*ratio/s,2),vertical,
+            Math.min(1,Math.max(.04,s*calibration*.8660254/Math.max(.2,depth)))].map(v=>+v.toFixed(4));
   }
   function closeCamera(){
     window.setInputPreview(false);region=null;config='';
@@ -162,7 +168,20 @@
     }catch(e){camera=({NotAllowedError:'denied',NotReadableError:'busy',NotFoundError:'missing'})[e.name]||'error';
       closeCamera()}
   }
+  let markerFrame=-1;
+  const card=document.createElement('canvas'),reader=card.getContext('2d',{willReadFrequently:true});
+  function readCard(){
+    if(!window.findMarker||video.readyState<2||markerFrame===video.currentTime)return;
+    markerFrame=video.currentTime;
+    const w=Math.min(800,video.videoWidth),h=Math.round(video.videoHeight*w/video.videoWidth);
+    if(card.width!==w||card.height!==h){card.width=w;card.height=h}
+    reader.drawImage(video,0,0,w,h);
+    const result=findMarker(reader.getImageData(0,0,w,h).data,w,h,sign);
+    reader.clearRect(0,0,w,h);
+    return result?.map(v=>+v.toFixed(6));
+  }
   function capture(){
+    if(window.markerChart&&performance.now()-window.markerChart.received<1500)return;
     if(!ready||busy||video.readyState<2||video.currentTime===stamp)return;
     // Limit sustained CPU use on slower Macs, never queue camera frames.
     if(detect>65&&performance.now()-sent<200)return;
@@ -189,15 +208,18 @@
     if(stopped)return;
     const begin=performance.now();
     try{
-      const face=observation();
+      const chart=window.markerChart&&begin-window.markerChart.received<1500?window.markerChart:null;
+      const face=chart?null:observation();
+      const cardData=chart?.panel===panel?{session:chart.id,marker:readCard()}:{};
       // Raw frame geometry is independent of pitch compensation and zoom.
       const multi=water.fusion==='multi';
       const box=face&&(cameraDebug||multi)&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>+v.toFixed(4)):undefined;
       const res=await fetch('/aquarium-view',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({panel,face,box,...(box&&multi&&measured?
+        body:JSON.stringify({panel,face,box,...cardData,...(box&&multi&&measured?
           {stamp:measured,aspect:+(video.videoWidth/video.videoHeight).toFixed(5)}:{})}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
-      const {now,eye,hint}=await res.json();
+      const {now,eye,hint,calibration:mode}=await res.json();
+      window.markerChart=mode?{...mode,received:performance.now()}:null;
       if(auto&&multi&&hint&&video.videoWidth&&performance.now()-begin<220){
         const [u,v,size]=hint,aspect=video.videoWidth/video.videoHeight;
         scan.guide(performance.now(),[sign<0?1-u:u,.5+v*aspect,size,1.3*size*aspect]);

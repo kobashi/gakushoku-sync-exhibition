@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.5',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.6',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -287,6 +287,26 @@ ${waterShader}
 void main(){
  vec2 delta=vec2(eye.x-uv.x,eye.y-uv.y);
  vec3 base=waterAt(uv-eye.w*delta/(1.+abs(delta)*vec2(.38,.65)));
+ // A horizontal surface above the opening. Only the distant patch
+ // intersects sight lines through the top of the glass.
+ if(uv.y<.36){
+   float h=.46+clamp((eye.y-.44)*eye.w,-.19,.19);
+   float range=.56+clamp((eye.z-.07)*eye.w,-.05,.085);
+   float edge=mix(-.245,h,range);
+   float z=(h+.245)/max(.14,h-uv.y);
+   float sx=uv.x-.28*eye.w*delta.x/(1.+.38*abs(delta.x));
+   vec2 p=vec2(sx*.46,z*.39);
+   vec2 swell=texture2D(n,p*.042+flow*.24).rg-.5;
+   vec2 q=p+vec2(.038,.048)*swell;
+   vec2 facet=texture2D(n,q*vec2(.16,.31)-flow*.41).gb-.5;
+   float sun=texture2D(n,q*.029-flow*.17).b;
+   float ripple=texture2D(n,q*vec2(.31,.73)+facet*.025+flow*.52).r;
+   float gleam=1.-smoothstep(.015,.14,abs(facet.y+.52*swell.x+.27*(ripple-.5)));
+   float veil=smoothstep(-.076,.025,edge-uv.y+.012*swell.x);
+   vec3 reflection=vec3(.012,.24,.34)+vec3(.19,.58,.57)*smoothstep(-.24,.34,facet.x+.7*swell.y+.33*ripple)
+                  +vec3(.78,.85,.82)*gleam*sun*(.34+.8*ripple);
+   base=mix(base,reflection,(.36+.48*sun)*veil);
+ }
  float beam=max(0.,1.-abs(uv.x-crest+.22*uv.y)*.87);
  gl_FragColor=vec4(base*light+vec3(.02,.18,.22)*beam*beam*(1.-.73*uv.y),1.);
 }
@@ -1119,11 +1139,16 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=6';
+ tracker.src='head/view.js?v=7';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
  scanner.src='head/zoom.js?v=2';
- scanner.onload=()=>document.head.appendChild(tracker);
+ scanner.onload=()=>{
+   const marker=document.createElement('script');
+   marker.src='head/marker.js?v=1';
+   marker.onload=marker.onerror=()=>document.head.appendChild(tracker);
+   document.head.appendChild(marker);
+ };
  scanner.onerror=tracker.onerror;
  document.head.appendChild(scanner);
 }
@@ -1164,12 +1189,65 @@ function benchmark(ms){
  }
  return done;
 }
+// Render three virtual depths relative to each panel's physical glass.
+// All distances are metres. The front target moves against the observer.
+let chartCanvas,chartTime=0;
+function drawChart(c,ms){
+ if(!chartCanvas){
+   chartCanvas=document.createElement('canvas');
+   chartCanvas.style.cssText='position:fixed;inset:0;z-index:12';
+   document.body.append(chartCanvas);
+ }
+ chartCanvas.hidden=false;
+ chartCanvas.style.display='block';
+ if(ms-chartTime<50&&chartCanvas.width===canvas.width)return;
+ chartTime=ms;
+ if(chartCanvas.width!==canvas.width||chartCanvas.height!==canvas.height){
+   chartCanvas.width=canvas.width;chartCanvas.height=canvas.height;
+ }
+ const ctx=chartCanvas.getContext('2d');
+ ctx.setTransform(canvas.width/1920,0,0,canvas.height/1080,0,0);
+ ctx.fillStyle='#061828';ctx.fillRect(0,0,1920,1080);
+ ctx.strokeStyle='#153449';ctx.lineWidth=2;
+ ctx.beginPath();
+ for(let n=-9;n<=9;n++){ctx.moveTo(960+n*100,0);ctx.lineTo(960+n*100,1080)}
+ for(let n=-5;n<=5;n++){ctx.moveTo(0,540+n*100);ctx.lineTo(1920,540+n*100)}
+ ctx.stroke();
+ const [x,y,z]=c.point||[0,0,c.distance/1000];
+ const ex=x+(c.panel-panel)*water.spacing/1000;
+ const ey=y+.155+((water['lens'+c.panel]?.[2]||0)-(water['lens'+panel]?.[2]||0))/1000;
+ const unit=1920/.476;
+ ctx.textAlign='center';ctx.font='bold 36px sans-serif';
+ ctx.fillStyle=c.panel===panel?'#7cf4df':'#a6bdcb';
+ ctx.fillText('台 '+panel+'    ／    '+(c.panel===panel?'測定カメラ':'視差確認')+'    ・    '+(c.point?'マーカー検出中':'台 '+c.panel+' のマーカー待ち'),960,78);
+ const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+ for(const [d,anchor,tint,label] of [[.65,-.122,'#64d4ff','奥  65 cm'],[0,0,'#f3f7fa','ガラス面'],[-.075,.122,'#ffbf74','手前  7.5 cm']]){
+   const k=z/(Math.max(.32,z)+d),r=clamp(.026*unit*k,48,152);
+   const px=960+unit*(anchor*k+ex*(1-k)),py=540-unit*ey*(1-k);
+   const cx=clamp(px,42+r,1878-r),cy=clamp(py,140+r,915-r);
+   ctx.save();ctx.translate(cx,cy);ctx.strokeStyle=ctx.fillStyle=tint;
+   for(const a of [1,.66,.28]){
+     ctx.beginPath();ctx.lineWidth=a===1?7:3;ctx.arc(0,0,a*r,0,2*Math.PI);ctx.stroke();
+   }
+   ctx.beginPath();ctx.moveTo(-r-14,0);ctx.lineTo(r+14,0);ctx.moveTo(0,-r-14);ctx.lineTo(0,r+14);ctx.stroke();
+   ctx.font='bold 28px sans-serif';
+   ctx.fillText(label+(px!==cx||py!==cy?' ＊':''),0,r+54);ctx.restore();
+ }
+ ctx.fillStyle='#a6bdcb';ctx.font='28px sans-serif';
+ ctx.fillText(c.point?'X '+Math.round(x*1000)+'    Y '+Math.round(y*1000)+'    Z '+Math.round(z*1000)+' mm     ／     ＊ 表示範囲の端':'黒枠 180 mm のマーカーをカメラに向けてください',960,1040);
+}
 function loop(ms){
  if(bench&&benchStart===null)benchStart=ms;
  const time=bench?155+(ms-benchStart)/1000:fixed??(Date.now()+offset)/1000;
  const frame=Math.floor((interaction==='demo'?ms/1000:time)*(low?24:30));
  if(frame!==last){
-   draw(time);renderedAt=Date.now();last=frame;frames++;
+   const chart=window.markerChart;
+   if(chart&&ms-chart.received<1500)drawChart(chart,ms);
+   else{
+     if(chartCanvas)chartCanvas.style.display='none';
+     draw(time);
+   }
+   renderedAt=Date.now();last=frame;frames++;
    if(bench&&benchmark(ms))return;
    if(previousFrame)worst=Math.max(worst,ms-previousFrame);
    previousFrame=ms;

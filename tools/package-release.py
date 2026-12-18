@@ -5,7 +5,7 @@ import subprocess
 import sys
 import zipfile
 
-VERSION = "3.9.0-rc.5"
+VERSION = "3.9.0-rc.6"
 WATCH = ['番犬の設定.command', 'chrome-kiosk-v3-server.zsh', 'chrome-kiosk-v3.zsh']
 WATCH += ['watchdog/'+f for f in ('README.md', 'guard.py', 'install.sh', 'setup_guard.py',
                                    'menu.applescript', 'menu.py', 'reload.applescript')]
@@ -38,7 +38,7 @@ def build(output):
             assert kit.getinfo(WATCH[0]).external_attr >> 16 & 0o111
             if prefix == 'exhibition-update':
                 assert VERSION.encode() in kit.read('server-update/selector.html')
-                for item in ('head/yunet.onnx','head/ort/ort-wasm-simd.wasm','head/zoom.js'):
+                for item in ('head/yunet.onnx','head/ort/ort-wasm-simd.wasm','head/zoom.js','head/marker.js','head/marker-180mm.pdf'):
                     assert kit.getinfo('server-update/'+item).file_size
         print(hashlib.sha256(path.read_bytes()).hexdigest(),path.name)
 

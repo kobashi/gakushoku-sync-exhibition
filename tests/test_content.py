@@ -386,6 +386,63 @@ class Selection(unittest.TestCase):
         self.assertIsNone(model.target(1900, 3, {}))
         self.assertFalse(model.trail)
 
+    def test_marker_session(self):
+        command=self.server['ctl_command']
+        def change(action,**kw):
+            return command(dict(cmd='aquarium.calibrate',action=action,**kw))['calibration']
+        with self.assertRaises(ValueError):
+            change('start',panel=3,distance=1500)
+        self.select('aquarium-camera')
+        for i,d in [(0,1500),(7,1500),(3,0),(1,True)]:
+            with self.assertRaises(ValueError):
+                change('start',panel=i,distance=d)
+        with patch('time.time',return_value=1000):
+            session=change('start',panel=3,distance=1500)['id']
+        def observe(i,person,marker):
+            with patch('time.time',return_value=1000+i*.125):
+                req=Request('/aquarium-view',dict(panel=person,face=None,session=session,marker=marker))
+                self.server['handle_post'](req)
+                self.assertEqual(req.code,200)
+                return json.loads(req.wfile.getvalue())['calibration']
+        marker=[0,0,.12,.12]
+        self.assertNotIn('point',observe(0,4,marker))
+        for i in range(1,9):
+            state=observe(i,3,marker)
+        self.assertEqual(state['fit'],[53.13,0,0])
+        with patch('time.time',return_value=1001.05):
+            with self.assertRaises(ValueError):
+                change('apply',id=session+1)
+            self.assertTrue(change('apply',id=session)['saved'])
+        for j in range(9,12):
+            shifted=observe(j,3,[.1,-.2,.09,.09])
+        for a,b in zip(shifted['point'],[.2,-.4,2.]):
+            self.assertAlmostEqual(a,b,places=3)
+        with patch('time.time',return_value=1301):
+            self.assertIsNone(self.server['ctl_snapshot']()['calibration'])
+        self.start()
+        snap=self.server['ctl_snapshot']()
+        self.assertEqual(snap['aquarium']['lens3'],[53.13,0,0])
+        self.assertEqual(snap['aquarium']['lens4'],[60,0,0])
+        self.assertIsNone(snap['calibration'])
+
+    def test_marker_optics_and_loss(self):
+        import math
+        f=.5/math.tan(math.radians(32))
+        a,b=math.radians(-11),math.radians(9)
+        box=[-f*math.tan(a)/math.cos(b),-f*math.tan(b),
+             .12*f/math.cos(a)**2/math.cos(b),.12*f/math.cos(a)/math.cos(b)**2]
+        self.assertEqual(self.server['marker_fit'](box,1.5),[64,-11,9])
+        self.select('aquarium-camera')
+        cmd=self.server['ctl_command']
+        cmd(dict(cmd='aquarium.calibrate',action='start',panel=2,distance=1500))
+        cal=self.server['CAL']
+        at=cal['id']
+        cal['samples']=[(at+100*i,[i*.01,0,.1,.1]) for i in range(9)]
+        self.assertNotIn('fit',self.server['calibration_state'](at+850))
+        self.assertNotIn('point',self.server['calibration_state'](at+1300))
+        self.select('christmas')
+        self.assertFalse(cal)
+
     def test_filming_response(self):
         import math
         self.select('aquarium-camera')

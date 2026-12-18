@@ -792,7 +792,8 @@ def _water_command(cmd, data):
             if new["sound"] == "off":
                 MICS.clear()
             WATER = new
-            if changed:
+            if changed or cmd == "aquarium.reset":
+                CAL.clear()
                 VIEW.__init__()
         if cmd == "aquarium.reset":
             WAVE_AT = 0
@@ -854,6 +855,7 @@ def _select_content(name, switch=False, camera_only=False):
             with VIEW_LOCK:
                 VIEW.__init__()
                 METRICS.clear()
+                CAL.clear()
             WATCHDOG_EPOCH = int(time.time()*1000)
         CONTENT, CAMERA_PREF = name, camera
 
@@ -871,6 +873,8 @@ def ctl_snapshot():
         watchdog_epoch = WATCHDOG_EPOCH
         camera = CAMERA_PREF
         aquarium = water_snapshot(now)
+        with VIEW_LOCK:
+            calibration = calibration_state(now)
         exhibit = dict(CTL["exhibit"])
         inter = dict(CTL["inter"])
         dice = dict(CTL["dice"])
@@ -889,7 +893,7 @@ def ctl_snapshot():
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
         watchdogs = dict((p, dict(v)) for p, v in WATCHDOGS.items())
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
-    return {"now": now, "previewPanel": preview, "aquariumDebug": now < DEBUG_UNTIL, "content": content, "exhibit": exhibit, "inter": inter,
+    return {"now": now, "calibration": calibration, "previewPanel": preview, "aquariumDebug": now < DEBUG_UNTIL, "content": content, "exhibit": exhibit, "inter": inter,
             "camera": camera, "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
             "watchdogEpoch": watchdog_epoch, "watchdogs": watchdogs,
             "clients": clients, "clientLogs": client_logs}
@@ -902,6 +906,8 @@ def ctl_command(data):
     now = int(time.time() * 1000)
     if cmd == "exhibition.select":
         _select_content(data.get("content"), switch=True)
+    elif cmd == "aquarium.calibrate":
+        calibration_command(data, now)
     elif cmd == "aquarium.preview":
         panel = data.get("panel")
         with CTL_LOCK:
@@ -1122,6 +1128,89 @@ class Optics(object):
             return None
         k = self.f/depth
         return [.5+k*(x*self.c-z*self.s), k*(forward*self.sp-y*self.cp), .16*k]
+
+
+# Volatile session. CTL_LOCK protects changes to the optics; lock order is
+# CTL_LOCK then VIEW_LOCK. Only normalised marker geometry crosses the LAN.
+CAL = {}
+
+
+def marker_fit(box, distance):
+    # A 180 mm square parallel to the wall, centred on its normal at lens height.
+    # Coordinates and both spans use image width as unit, positive v upward.
+    u, v, w, h = box
+    f = w*distance/.18
+    for _ in range(8):
+        b = -math.atan(v/f)
+        a = -math.atan(u*math.cos(b)/f)
+        f = w*distance/.18*math.cos(a)**2*math.cos(b)
+    fov = math.degrees(2*math.atan(.5/f))
+    yaw, pitch = math.degrees(a), math.degrees(b)
+    expected = .18*f/(distance*math.cos(a)*math.cos(b)**2)
+    if (abs(h/expected-1) > .09 or not 35 <= fov <= 95 or
+            abs(yaw)>25 or abs(pitch)>30):
+        return None
+    return [round(fov, 2), round(yaw, 2), int(round(pitch))]
+
+
+def marker_point(panel, box):
+    cam = Optics(WATER, panel)
+    u, v, w, h = box
+    u, v = u/cam.f, v/cam.f
+    # From the projected horizontal and vertical spans recover optical depth.
+    d = .09*cam.f*((cam.c-u*cam.cp*cam.s)/w+(cam.cp-v*cam.sp)/h)
+    forward = cam.cp-v*cam.sp
+    return [round(k*d, 4) for k in (u*cam.c+forward*cam.s, cam.sp+v*cam.cp,
+                                      forward*cam.c-u*cam.s)]
+
+
+def calibration_state(now):
+    if not CAL or not 0 <= now-CAL["id"] < 300000:
+        CAL.clear()
+        return None
+    samples = CAL["samples"]
+    samples[:] = [(t,b) for t,b in samples if now-t < 1300]
+    out = dict((k,CAL[k]) for k in ("id","panel","distance","saved"))
+    if not samples or now-samples[-1][0] > 420:
+        return out
+    recent = samples[-3:]
+    mean = [sum(col)/len(recent) for col in zip(*(b for _,b in recent))]
+    out["point"] = marker_point(out["panel"], mean)
+    if len(samples)>=8 and samples[-1][0]-samples[0][0]>=700:
+        cols = list(zip(*(b for _,b in samples)))
+        if all(max(c)-min(c)<.006 for c in cols):
+            box = [sum(c)/len(c) for c in cols]
+            out["fit"] = marker_fit(box, out["distance"]*.001)
+    return out
+
+
+def calibration_command(data, now):
+    with CTL_LOCK, VIEW_LOCK:
+        if CONTENT != "aquarium-camera":
+            raise ValueError("enable camera first")
+        if data.get("action") == "stop":
+            CAL.clear()
+        elif data.get("action") == "start":
+            i, mm = data.get("panel"), data.get("distance")
+            if type(i) is not int or not 1<=i<=6 or type(mm) is not int or not 900<=mm<=2500:
+                raise ValueError("bad reference")
+            CAL.update(id=now,panel=i,distance=mm,samples=[],saved=False)
+            PREVIEW.update(panel=0,until=0)
+        elif data.get("action") == "apply":
+            state = calibration_state(now)
+            if not state or state["id"]!=data.get("id") or not state.get("fit") or state["saved"]:
+                raise ValueError("unstable marker")
+            fov,yaw,pitch = state["fit"]
+            key = "lens%d"%state["panel"]
+            new = dict(WATER)
+            new[key] = [fov,yaw,WATER[key][2]]
+            new["pitch%d"%state["panel"]] = pitch
+            _save_selection(CONTENT,new,CAMERA_PREF)
+            WATER.update(new)
+            CAL["saved"] = True
+        else:
+            raise ValueError("bad calibration")
+        VIEW.__init__()
 
 
 def separation(a, b):
@@ -1475,9 +1564,15 @@ def handle_view(handler):
         if not 0 < length <= 256:
             raise ValueError()
         data = json.loads(handler.rfile.read(length).decode("utf-8"))
-        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect"}:
+        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect", "marker", "session"}:
             raise ValueError()
         panel, face = data["panel"], data["face"]
+        marker = data.get("marker")
+        if marker is not None and (not isinstance(marker,list) or len(marker)!=4 or
+                not all(_is_number(x) and lo<=x<=hi for x,lo,hi in
+                        zip(marker,(-.5,-.6,.025,.025),(.5,.6,.45,.45))) or
+                not .8<=marker[2]/marker[3]<=1.25):
+            raise ValueError()
         box = data.get("box")
         stamp, aspect = data.get("stamp"), data.get("aspect")
         if stamp is not None or aspect is not None:
@@ -1500,7 +1595,16 @@ def handle_view(handler):
         _send_json(handler, 400, {"error": "bad observation"})
         return
     with VIEW_LOCK:
-        snap = VIEW.update(int(time.time()*1000), panel, face, box, stamp, aspect)
+        now = int(time.time()*1000)
+        if CAL and data.get("session")==CAL["id"] and panel==CAL["panel"]:
+            if marker is not None:
+                if CAL["samples"] and now-CAL["samples"][-1][0] > 420:
+                    CAL["samples"] = []
+                CAL["samples"].append((now,marker))
+                CAL["samples"] = CAL["samples"][-12:]
+        snap = VIEW.update(now, panel, face, box, stamp, aspect)
+        if CAL:
+            snap["calibration"] = calibration_state(now)
     _send_json(handler, 200, snap)
 
 

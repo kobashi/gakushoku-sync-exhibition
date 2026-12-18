@@ -18,6 +18,16 @@
 </div>
 <p>視差ありでは、無人時も検出を続けます。映像の記録・送信は行いません。</p>
 </section>
+<section id="calibration" hidden>
+<h2>実寸マーカーでカメラを校正</h2>
+<p><a href="/head/marker-180mm.pdf" target="_blank" rel="noopener">A4マーカーを開く ↗</a>　倍率100％で印刷し、黒枠の外寸が180 mmか確認します。</p>
+<p>マーカーの中心を対象カメラと同じ高さで真正面に置き、紙を画面と平行にします。レンズから紙までの距離を測って入力してください。</p>
+<p><label>対象 <select id="calPanel"><option value="1">台1</option><option value="2">台2</option><option value="3">台3</option><option value="4">台4</option><option value="5">台5</option><option value="6">台6</option></select></label>
+<label>基準距離 <input type="number" id="calDist" style="width:6em" min="900" max="2500" step="1" value="1500" required> mm</label></p>
+<p id="calStatus" role="status" style="color:#94efdc;min-height:3em"></p>
+<div class="grid"><button id="calStart">校正開始</button><button id="calSave">測定値を保存</button><button id="calEnd">終了</button></div>
+<p>開始すると6面に的を表示し、5分後に自動終了します。保存後は紙を平行に保って動かし、青い奥の的と橙の手前の的の移動を確認します。白い的は固定です。</p>
+</section>
 <section id="diagnostics" hidden>
 <style>
 #water-fish .grid{grid-template-columns:repeat(5,minmax(0,1fr))}
@@ -106,7 +116,7 @@
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.5</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.6</small>
 </main>
 <script>
 var waterFields = [
@@ -183,7 +193,33 @@ function renderWater(){
 }
 const cam=document.getElementById('camera');
 const inactive=document.getElementById('inactive');
+const cal=id=>document.getElementById('cal'+id);
+function calibrate(action,extra={}){
+  exchange({cmd:'aquarium.calibrate',action,...extra});
+}
+cal('Start').onclick=()=>{
+  if(cal('Dist').reportValidity())calibrate('start',{panel:+cal('Panel').value,distance:+cal('Dist').value});
+};
+cal('End').onclick=()=>calibrate('stop');
+cal('Save').onclick=()=>{
+  const c=state?.calibration;
+  if(c?.fit&&confirm('台'+c.panel+'の画角と取付角を更新します。マーカーは正面 '+c.distance+' mm の位置ですか？'))calibrate('apply',{id:c.id});
+};
+function renderCalibration(s,busy){
+  const c=s?.calibration;
+  document.getElementById('calibration').hidden=s?.content!=='aquarium-camera';
+  if(c){cal('Panel').value=c.panel;cal('Dist').value=c.distance}
+  cal('Panel').disabled=cal('Dist').disabled=cal('Start').disabled=busy||!!c;
+  cal('Save').disabled=busy||!c?.fit||c.saved;
+  cal('End').disabled=busy||!c;
+  const values=c?.saved?[...s.aquarium['lens'+c.panel].slice(0,2),s.aquarium['pitch'+c.panel]]:c?.fit;
+  cal('Status').textContent=!c?'1台ずつ校正します。':(c.saved?'保存済み　':'')+
+    (values?'水平画角 '+values[0]+'°　左右 '+values[1]+'°　上下 '+values[2]+'°　':'')+
+    (!c.point?'マーカーを探しています':c.fit===null&&!c.saved?'距離と紙の向きを確認してください':
+    !values?'そのまま静止してください':'現在のXYZ（mm） '+c.point.map(x=>Math.round(x*1000)).join(' / '));
+}
 function renderPanel(s,busy){
+  renderCalibration(s,busy);
   const active=s&&s.aquarium&&['aquarium','aquarium-camera'].includes(s.content);
   inactive.hidden=!s||!!active;
   cam.hidden=waterPanel.hidden=!active;
