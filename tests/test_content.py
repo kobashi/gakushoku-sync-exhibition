@@ -373,6 +373,58 @@ class Selection(unittest.TestCase):
         self.assertIsNone(model.target(1900, 3, {}))
         self.assertFalse(model.trail)
 
+    def test_filming_response(self):
+        import math
+        self.select('aquarium-camera')
+        cmd = self.server['ctl_command']
+        def sample(mode):
+            cmd(dict(cmd='aquarium.set', key='motion', value=mode))
+            view = self.server['Viewpoint']()
+            walk, steps = [], []
+            for ms in range(0, 5000, 20):
+                # 2 Hz footsteps, 4 cm either side of mean, sampled at 10 Hz.
+                phase = int(ms/100)*.1
+                y = .04/.528*math.sin(4*math.pi*phase)
+                if ms < 3000:
+                    point = [3., y, .07]
+                    panel = 3
+                else:
+                    point = [3.28, 0., .09]
+                    panel = 4
+                x, height, _, _ = view.update(10000+ms, panel, point)['eye']
+                if 1000 <= ms < 3000:
+                    walk.append(height)
+                steps.append(x)
+            self.assertAlmostEqual(steps[-1], 3.28, delta=.025)
+            return max(walk)-min(walk), max(b-a for a,b in zip(steps,steps[1:]))
+        classic = sample('classic')
+        film = sample('film')
+        self.assertLess(film[0], classic[0]*.5)
+        self.assertLess(film[1], classic[1]*.8)
+        self.start()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['motion'], 'film')
+        with self.assertRaises(ValueError):
+            self.server['ctl_command'](dict(cmd='aquarium.set',key='motion',value='unknown'))
+
+    def test_filming_triangulation_survives_owner_loss(self):
+        self.select('aquarium-camera')
+        view = self.server['Viewpoint']()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['motion'], 'film')
+        for ms in range(0, 2100, 50):
+            x = -.35+ms*.00035
+            for i in ([3,4,5] if ms<1000 else [4,5]):
+                u,v,w = view.multi.cams[i].project([x,0.,2.])
+                eye = view.update(10000+ms,i,[3+x/.528,0.,.07],
+                                  [u,.5+v,w,w*2],10000+ms,1.)['eye']
+            if ms==900:
+                self.assertEqual(view.owner,3)
+            if ms>=1000:
+                self.assertEqual(view.source,'multi')
+                self.assertGreater(eye[0], previous)
+            previous = eye[0]
+        self.assertEqual(view.owner,4)
+        self.assertAlmostEqual(eye[0],3+x/.528,delta=.08)
+
     def test_multiview_limits(self):
         self.select('aquarium-camera')
         for key, value in [('lens3',[34,0,0]), ('lens1',[60,True,0]),

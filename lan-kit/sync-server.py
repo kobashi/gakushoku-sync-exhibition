@@ -670,6 +670,7 @@ WATER_OPTIONS = {
     "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
     "height6": (0, 810, 540),
     "fusion": ("multi", "single"),
+    "motion": ("film", "classic"),
     "spacing": (528,),
     "scan": ("fixed", "auto", "hd"),
     "detector": ("yunet", "pico"),
@@ -1295,6 +1296,35 @@ class Viewpoint(object):
         self.tick = 0
         self.eye = [3., 0., 0., 0.]
 
+        self.source = None
+        self.velocity = [0., 0., 0.]
+        self.cut = -1000
+
+    def film_step(self, now, dt, target, source):
+        # Track the optical source, not the panel that happened to report last.
+        # A change of owner within a continuous triangulation is not a cut.
+        if self.source is not None and source != self.source:
+            self.cut = now
+        self.source = source
+        if source == "multi" and now-self.multi.at < 180:
+            # Compensate part of the display buffer during a steady lateral walk.
+            lead = self.multi.axes[0].v*.080/self.multi.spacing
+            target = [target[0]+max(-.18, min(.18, lead)), target[1], target[2]]
+        # Critically damped motion. Preserve velocity through a handoff, ease
+        # into the new measurement, and reject vertical footsteps independently.
+        ramp = min(1., max(0., (now-self.cut)/480.))
+        h = dt*.001
+        for i, omega in enumerate((7.+16.*ramp, 4.8, 6.+2.*ramp)):
+            error = self.eye[i]-target[i]
+            speed = self.velocity[i]
+            c = speed+omega*error
+            decay = math.exp(-omega*h)
+            step = (error+c*h)*decay-error
+            limit = (3., 1.2, .24)[i]
+            # Bound changes during reacquisition or a switch to a different person.
+            self.velocity[i] = max(-limit, min(limit, (speed-omega*c*h)*decay))
+            self.eye[i] += max(-limit*h, min(limit*h, step))
+
     def update(self, now, panel, face, box=None, stamp=None, aspect=None):
         if now < self.tick or now - self.tick > 3000:
             self.__init__()
@@ -1323,18 +1353,33 @@ class Viewpoint(object):
                 self.challenger = None
         else:
             self.challenger = None
-        if self.owner in self.seen:
-            self.last, target = self.seen[self.owner]
-            target = self.multi.target(now, self.owner, self.seen) or target
+        film = WATER["motion"] == "film"
+        multi = self.multi.target(now, self.owner, self.seen)
+        if self.owner in self.seen or (film and multi and self.seen):
+            if self.owner in self.seen:
+                self.last, target = self.seen[self.owner]
+            if multi:
+                target = multi
+                if film:
+                    self.last = max(self.last, self.multi.at)
             if self.eye[3] < .01:
                 self.eye[:3] = target
-            for i, dead in enumerate((.022, .018, .008)):
-                diff = target[i] - self.eye[i]
-                if abs(diff) > dead:
-                    limit = dt * (.003 if i != 2 else .00045)
-                    self.eye[i] += max(-limit, min(limit, diff*dt/(118.+dt)))
-        elif now-self.last > 700:
-            self.owner = None
+                self.velocity = [0., 0., 0.]
+                self.source = None
+            if film:
+                self.film_step(now, dt, target, "multi" if multi else self.owner)
+            else:
+                self.source = None
+                self.velocity = [0., 0., 0.]
+                for i, dead in enumerate((.022, .018, .008)):
+                    diff = target[i] - self.eye[i]
+                    if abs(diff) > dead:
+                        limit = dt * (.003 if i != 2 else .00045)
+                        self.eye[i] += max(-limit, min(limit, diff*dt/(118.+dt)))
+        else:
+            self.velocity = [0., 0., 0.]
+            if now-self.last > 700:
+                self.owner = None
         strength = float(self.owner is not None)
         self.eye[3] += (strength-self.eye[3])*dt/((225. if strength else 530.)+dt)
         if not strength and self.eye[3] < .005:
@@ -1373,7 +1418,8 @@ def aquarium_debug():
         boxes = dict((str(p), box) for p, box in VIEW.boxes.items() if str(p) in faces)
         multi = VIEW.multi.debug(now) if tracking else None
         if multi:
-            multi["used"] = VIEW.owner in VIEW.seen and VIEW.multi.target(now, VIEW.owner, VIEW.seen) is not None
+            multi["used"] = (bool(faces) and (WATER["motion"] == "film" or VIEW.owner in VIEW.seen)
+                             and VIEW.multi.target(now, VIEW.owner, VIEW.seen) is not None)
         return dict(camera=camera, faces=faces, boxes=boxes, stats=stats,
                     multi=multi,
                     owner=VIEW.owner if tracking and now-VIEW.last < 700 else None,

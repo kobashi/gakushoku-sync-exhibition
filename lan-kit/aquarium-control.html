@@ -105,7 +105,7 @@
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.3</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.4</small>
 </main>
 <script>
 var waterFields = [
@@ -116,6 +116,7 @@ var waterFields = [
   ['density','クラゲの数（6面全体）',[['6匹',6],['12匹',12],['23匹',23]]],
   ['fish','小魚',[['なし',0],['2匹',2],['5匹',5]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
+  ['motion','視点の追従',[['撮影向け','film'],['従来','classic']]],
   ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['単眼で比較','single']]],
   ['scan','カメラ探索（変更時は全台再読み込み）',[['固定範囲','fixed'],['自動ズーム','auto'],['自動ズーム＋HD','hd']]],
   ['detector','顔検出方式（変更時は全台再読み込み）',[['YuNet・標準','yunet'],['pico・予備','pico']]],
@@ -160,7 +161,7 @@ function renderWater(){
   if(waterPanel.hidden)return;
   waterFields.forEach(function(field){
     var group=document.getElementById('water-'+field[0]);
-    group.hidden=['gain','detector','scan','fusion'].includes(field[0])&&state.content!=='aquarium-camera';
+    group.hidden=['gain','motion','detector','scan','fusion'].includes(field[0])&&state.content!=='aquarium-camera';
     group.querySelectorAll('button').forEach(function(btn,i){
       btn.setAttribute('aria-pressed',String(settings[field[0]]===field[2][i][1]));
       btn.disabled=savingContent;
@@ -417,7 +418,7 @@ function showDebug(data){
    btn.dataset.owner=String(k===owner);
    btn.dataset.slow=String(!!m&&m.fps<24);
    btn.setAttribute('aria-pressed',String(k===chosen));
-   btn.textContent=k+'台目'+(k===owner?' ● 採用':'')+'  '+(f?'約'+distance(f[2])+'cm':'')+'\n'+
+   btn.textContent=k+'台目'+(k===owner?(data.multi?.used?' ● 基準':' ● 採用'):'')+'  '+(f?'約'+distance(f[2])+'cm':'')+'\n'+
      (m?m.fps+' fps　最長 '+m.worst+'\n'+m.width+'×'+m.height+'　縁 '+m.bezel+'\n'+
       '同期 '+(m.rtt<0?'未同期':m.rtt)+'　検出 '+m.detect+'\n'+camLabel[m.camera]+
       (camera&&!m.link?'・通信待ち':'')+(m.checks!==undefined?'　顔 '+m.hits+'/'+m.checks:'')+(m.renderer===1?'・ソフト描画':m.renderer>1?'・GT '+m.renderer+'M':''):'未受信');
@@ -427,7 +428,7 @@ function showDebug(data){
  const text=(msg,x,y,color='#bdcfe3')=>{ctx.fillStyle=color;ctx.font='30px sans-serif';ctx.fillText(msg,x,y)};
  const dot=(x,y,r,color)=>{ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fill()};
  const green='#80e4cf';
- text('共有視点　'+(owner?owner+'台目を採用'+(faces[owner]?'':'・保持中'):camera?'未検出':'カメラ停止'),24,42);
+ text('共有視点　'+(data.multi?.used?'三角測量　'+data.multi.members.join('・')+'台目':owner?owner+'台目を採用'+(faces[owner]?'':'・保持中'):camera?'未検出':'カメラ停止'),24,42);
  for(let i=0;i<6;i++){
    ctx.fillStyle=i+1===owner?'#195357':'#203954';ctx.fillRect(24+i*143,64,137,65);
    text(String(i+1),35+i*143,105);
