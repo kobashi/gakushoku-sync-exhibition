@@ -20,6 +20,7 @@
 </section>
 <section id="diagnostics" hidden>
 <style>
+#water-fish .grid{grid-template-columns:repeat(5,minmax(0,1fr))}
 #diagnostics summary{cursor:pointer;color:#91ddec;font-weight:600;padding:5px 0}
 #diagnostics canvas{width:100%;display:block;background:#071729;border-radius:10px;margin-top:10px}
 #diagnostics .grid{margin-top:8px}
@@ -105,7 +106,7 @@
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.4</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.5</small>
 </main>
 <script>
 var waterFields = [
@@ -114,7 +115,7 @@ var waterFields = [
   ['speed','遊泳速度',[['ゆっくり',.6],['標準',1],['速め',1.4]]],
   ['glow','クラゲの発光',[['控えめ',.65],['標準',1],['強め',1.4]]],
   ['density','クラゲの数（6面全体）',[['6匹',6],['12匹',12],['23匹',23]]],
-  ['fish','小魚',[['なし',0],['2匹',2],['5匹',5]]],
+  ['fish','小魚',[['なし',0],['2匹',2],['5匹',5],['10匹',10],['15匹',15]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
   ['motion','視点の追従',[['撮影向け','film'],['従来','classic']]],
   ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['単眼で比較','single']]],

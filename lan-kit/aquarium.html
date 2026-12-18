@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.4',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.5',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -609,15 +609,22 @@ function jellyPose(i,t){
  const y=.44+(track-.44)*(.44+.56*scale);
  return {x,y,r,phase,angle,jet,depth,pitch,turn:current,drift:-.09*dir+.13*sin(wave)+.075*current};
 }
-// Distance is the integral of a short accelerating burst with a longer coast.
-// Retain the completed distance and three whole tail beats across events.
+// A shared clock, not per-frame integration, keeps the school identical on
+// panels that miss frames. Each route has up to three independent swimmers.
+const routes=[0,1,2,0,1,3,4,2,3,4,0,1,2,3,4];
+const slots =[0,0,0,1,1,0,0,1,1,1,2,2,2,2,2];
 function escapePose(i,age,runs){
- const duration=2.6+.15*i;
- const u=Math.min(1,Math.max(0,(age-.035*i)/duration));
- const v=1-u;
- const progress=1-v**5*(1+5*u);
- const effort=12*u*v**4;
- return {extra:(runs+progress)*(.74+.073*i),beat:3*TAU*progress,effort};
+ const g=routes[i],slot=slots[i];
+ const elapsed=Math.max(0,age-.025*((7*i)%6));
+ // All members eventually travel the same extra distance. Stagger their
+ // acceleration so they can regroup without rewinding along the route.
+ const u=Math.min(1,elapsed/(2.1+slot*.74+.08*g));
+ const v=1-u,progress=1-v**5*(1+5*u);
+ const a=Math.min(1,elapsed/.94),b=Math.min(1,Math.max(0,(elapsed-1.4)/6.4));
+ const fan=a*a*(3-2*a)*(1-b*b*(3-2*b));
+ const slope=6*a*(1-a)/.94*(1-b*b*(3-2*b))-a*a*(3-2*a)*6*b*(1-b)/6.4;
+ return {extra:(runs+progress)*(.92+.055*g),beat:3*TAU*progress,
+         effort:Math.min(1,12*u*v**4),fan,slope};
 }
 function warningGlow(age,i){
  const a=age-.009*(i%11);
@@ -627,29 +634,70 @@ function warningGlow(age,i){
 }
 function fishPose(i,t,age=Infinity){
  const burst=escapePose(i,age,water.runs||0);
- const dir=i%2?-1:1,period=81+i*7,cycle=4.7+.38*i;
- const u=TAU*mod(t/cycle+i*.37,1)-1.1;
- // Integral of the mean-free part of (1+cos u)^3 / 2.5.
- // Positive speed even between bursts, with a continuous tailbeat phase.
+ const g=routes[i],slot=slots[i],dir=g%2?-1:1,period=81+g*7,cycle=4.7+.38*g;
+ const u=TAU*mod(t/cycle+g*.37,1)-1.1;
  const surge=1.5*sin(u)+.3*sin(2*u)+sin(3*u)/30;
- const travel=mod(t,period)+.79*cycle/TAU*surge;
- const x=mod(.69+i*2.38+dir*(travel/period*(span+.4)+burst.extra),span+.4)-.2;
- const effort=Math.max(burst.effort,(.5+.5*cos(u+.48))**3);
+ const travel=mod(t,period)+.42*cycle/TAU*surge;
+ // Slowly open the formation, with a different phase for each route.
+ const tide=t*(.118+.009*g)+g*2.4;
+ const loose=.5+.5*sin(tide);
+ const lane=slot===0?0:slot===1?-1:1;
+ const lag=slot*(.19+.31*loose)+.042*sin(t*.33+i*4);
+ const x=mod(.69+g*4.79+dir*(travel/period*(span+.4)+burst.extra-lag),span+.4)-.2;
+ const effort=Math.max(burst.effort,(.5+.5*cos(u+.48+.32*slot))**3);
  const phase=mod(7.6*t+i+burst.beat+4.55*cycle/TAU*surge,TAU);
- const dive=(.34-.017*i)*t+i*3.1-1.6;
- const depth=.5-.5*cos(dive);
- const scale=1/(1+2.25*depth);
- const yaw=-.89*sin(dive);
- const y=.64+.165*sin(i*4+t*.19)+.022*sin(u)+.022*sin(t*.72+i);
- const angle=dir*(.18*cos(t*.19+i*4)+.085*cos(u)+.045*cos(t*.72+i));
- return {x,y:.48+(y-.48)*(.38+.62*scale),dir,phase,angle,effort,depth,yaw,r:(.113+.012*i)*scale};
+ const dive=(.24-.017*g)*t+g*3.1-1.6+lane*(.22+loose*.85);
+ const side=g%2?-1:1;
+ const lift=side*(lane||.39);
+ const away=slot===0?-1:slot===1?.6:1;
+ const depth=.5-.46*cos(dive);
+ const yaw=-.72*sin(dive);
+ const y=.55+.127*sin(g*4+t*.19)+.016*sin(u)+.025*sin(t*.72+i)
+          +side*lane*(.055+.075*loose);
+ const angle=.16*cos(t*.19+g*4)+.068*cos(u)+.057*cos(t*.72+i);
+ return {i,x,y,dir,phase,angle,effort,depth,yaw,lift,away,burst,
+         dx:0,dy:0,dz:0,turn:0};
 }
-// Sort only the 28 animals, independent of panel and quality.
+function school(t,age){
+ const fish=[];
+ for(let i=0;i<water.fish;i++)fish.push(fishPose(i,t,age));
+ // One symmetric neighbour pass, at most 105 pairs for the entire wall.
+ // Evaluate against unmodified positions so iteration order cannot steer a fish.
+ for(let i=0;i<fish.length;i++)for(let j=0;j<i;j++){
+   const a=fish[i],b=fish[j],dx=b.x-a.x;
+   if(Math.abs(dx)>.94)continue;
+   const dy=b.y-a.y,dz=b.depth-a.depth;
+   const d2=dx*dx+3*dy*dy+.7*dz*dz;
+   if(d2>.88)continue;
+   const near=1-d2/.88;
+   const align=a.dir===b.dir?near*near*(1-Math.max(a.burst.fan,b.burst.fan)):0;
+   const repel=Math.max(0,1-d2/.0625);
+   const pull=.075*align-.43*repel;
+   const lift=dy*pull+.032*repel*repel*(dy>=0?-1:1);
+   const steer=(b.angle-a.angle)*align*.19;
+   a.dx+=dx*pull;b.dx-=dx*pull;
+   a.dy+=lift;b.dy-=lift;
+   a.dz+=dz*pull;b.dz-=dz*pull;
+   a.turn+=steer;b.turn-=steer;
+ }
+ for(const p of fish){
+   const {i,burst,lift,away}=p;
+   p.x=mod(p.x+.2+.09*Math.tanh(p.dx/.09),span+.4)-.2;
+   const z=p.depth+.08*Math.tanh(p.dz/.08);
+   p.depth=z+burst.fan*.45*((away>0?1:0)-z)*Math.abs(away);
+   const scale=1/(1+2.25*p.depth);
+   p.r=(.113+.012*(i%5))*scale;
+   p.y=.48+(p.y-.48+.074*Math.tanh(p.dy/.074))*(.38+.62*scale)+.182*lift*burst.fan;
+   p.yaw=Math.max(-.92,Math.min(.92,p.yaw-.32*away*burst.slope));
+   p.angle=p.dir*(p.angle+.12*Math.tanh(p.turn/.12)+.31*lift*burst.slope);
+ }
+ return fish;
+}
 function inhabitants(t,age){
  const list=[];
  // Preserve the hero and distribute remaining animals over all panels.
  for(let i=0;i<23;i++)if(i===22||(i*7)%22<water.density-1)list.push({i,...jellyPose(i,t)});
- for(let i=0;i<water.fish;i++)list.push({i,...fishPose(i,t,age)});
+ list.push(...school(t,age));
  return list.sort((a,b)=>b.depth-a.depth);
 }
 // One continuous glass plane. The snails stay fixed while distant objects

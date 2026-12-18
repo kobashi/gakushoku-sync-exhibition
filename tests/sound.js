@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const html=require('node:fs').readFileSync(__dirname+'/../lan-kit/aquarium.html','utf8');
 const block=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)));
 const {suddenSound,escapePose,warningGlow}=new Function('const TAU=2*Math.PI;'+
-  block('function suddenSound','let mic=null')+block('function escapePose','function fishPose')+
+  block('function suddenSound','let mic=null')+block('const routes=','function fishPose')+
   'return {suddenSound,escapePose,warningGlow}')();
 for(const sensitive of [true,false]){
   const m={samples:0};

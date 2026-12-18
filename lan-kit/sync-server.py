@@ -663,7 +663,7 @@ WATER_OPTIONS = {
     "speed": (1, .6, 1.4),
     "glow": (1, .65, 1.4),
     "density": (23, 12, 6),
-    "fish": (5, 2, 0),
+    "fish": (5, 2, 0, 10, 15),
     "sound": ("off", "normal", "sensitive"),
     "snails": (3, 0),
     "gain": (1, .5, 1.35),

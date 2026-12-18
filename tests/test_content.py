@@ -128,6 +128,19 @@ class Selection(unittest.TestCase):
         self.assertGreater(cmd(dict(cmd='aquarium.alarm'))['aquarium']['alarmAt'],0)
         self.assertFalse(sound(2)['active'])
 
+    def test_school_size(self):
+        self.select('aquarium')
+        def set_count(n):
+            return self.server['ctl_command'](dict(cmd='aquarium.set',key='fish',value=n))['aquarium']['fish']
+        for n in (0,2,5,10,15):
+            self.assertEqual(set_count(n),n)
+        for n in (-1,16,True,'15'):
+            with self.assertRaises(ValueError):
+                set_count(n)
+        self.start()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['fish'],15)
+        self.assertEqual(self.server['ctl_command'](dict(cmd='aquarium.reset'))['aquarium']['fish'],5)
+
     def test_water_settings(self):
         command = self.server['ctl_command']
         with self.assertRaises(ValueError):
