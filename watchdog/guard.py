@@ -148,6 +148,60 @@ def invoke(action, config):
     return False
 
 
+# The same launchd job and interpreter as reload. No URLs or tab contents leave Chrome.
+PROBE_SCRIPT = """
+if application "Google Chrome" is not running then return "closed"
+try
+    with timeout of 40 seconds
+        tell application "Google Chrome" to count windows
+    end timeout
+    return "allowed"
+on error errText number errNum
+    if errNum is -1743 then return "denied"
+    if errNum is -1744 then return "denied"
+    if errNum is -600 then return "closed"
+    if errNum is -1712 then return "timeout"
+    return "failed"
+end try
+"""
+
+
+def probe_chrome():
+    proc = subprocess.Popen(["/usr/bin/osascript", "-e", PROBE_SCRIPT],
+                            stdout=subprocess.PIPE, preexec_fn=os.setsid)
+    for _ in range(180):
+        if proc.poll() is not None:
+            result = proc.communicate()[0].strip().decode("ascii")
+            if not proc.returncode and result in ("allowed","denied","closed","timeout"):
+                return str(result)
+            return "failed"
+        time.sleep(.25)
+    proc.kill()
+    proc.communicate()
+    return "timeout"
+
+
+def permission_tick():
+    path = os.path.join(ROOT, "permission-request.json")
+    if not os.path.isfile(path):
+        return False
+    try:
+        data = read_json(path)
+        os.unlink(path)
+        if not 0 <= time.time()-data["at"] <= 40:
+            return False
+        token = data["token"]
+    except (IOError, OSError, KeyError, TypeError, ValueError):
+        return False
+    try:
+        result = probe_chrome()
+    except (OSError, ValueError):
+        result = "failed"
+    write_json(os.path.join(ROOT, "permission-result.json"), dict(token=token, result=result))
+    log("chrome-permission=%s" % result)
+    return True
+
+
 def tick(config, history):
     panel = config["panel"]
     def check():
@@ -162,6 +216,8 @@ def tick(config, history):
     if event in ACTIONS:
         # Stagger all six panels. A new heartbeat or switch cancels the operation.
         time.sleep(panel*2)
+        if permission_tick():
+            return
         current, delay, sample = check()
         if current != event:
             event = current if current not in ACTIONS else "grace"
@@ -199,6 +255,8 @@ def main():
         raise ValueError("use check or tick")
     with open(os.path.join(ROOT, "lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if permission_tick():
+            return
         history = read_json(STATE) if os.path.exists(STATE) else {}
         tick(config, history)
 

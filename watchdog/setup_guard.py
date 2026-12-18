@@ -142,6 +142,50 @@ def install(config):
     print("Log:", guard.LOG)
 
 
+PERMISSION_HELP = {
+    "allowed": "許可済み　番犬からGoogle Chromeを操作できます。",
+    "closed": "未確認　Google Chromeを開いてから再確認してください。",
+    "denied": "未許可　システム環境設定 → セキュリティとプライバシー → プライバシー → オートメーションで、要求元（Pythonなど）のGoogle Chromeをオンにして再確認してください。",
+    "failed": "確認失敗　番犬の登録状態とログを確認して再試行してください。",
+    "timeout": "時間切れ　許可画面が隠れていないか確認し、再試行してください。",
+    "update": "旧版または未設置です。「設置・設定変更」で保存済みの設定を選んで設置してください。"
+}
+
+
+def permission():
+    import uuid
+    worker = os.path.join(DEST, "guard.py")
+    if not os.path.isfile(PLIST) or not os.path.isfile(worker):
+        return "update"
+    with open(worker, "rb") as f:
+        if b"def permission_tick(" not in f.read():
+            return "update"
+    if subprocess.call(["/bin/launchctl", "list", LABEL], stdout=subprocess.PIPE):
+        return "failed"
+    token = uuid.uuid4().hex
+    path = os.path.join(DEST, "permission-request.json")
+    result = os.path.join(DEST, "permission-result.json")
+    guard.write_json(path, dict(at=time.time(), token=token))
+    # A running tick may be busy. The 30-second timer is a fallback.
+    subprocess.call(["/bin/launchctl", "start", LABEL])
+    for _ in range(360):
+        if os.path.isfile(result):
+            reply = guard.read_json(result)
+            if reply.get("token") == token:
+                return reply["result"]
+        time.sleep(.25)
+    return "timeout"
+
+
+def permission_message():
+    print("Google Chromeの操作を求められたら許可してください。最大90秒かかります。")
+    sys.stdout.flush()
+    result = permission()
+    message = PERMISSION_HELP.get(result, PERMISSION_HELP["failed"])
+    print(message)
+    return message
+
+
 def main(args):
     os.umask(0o077)
     paused = os.path.join(DEST, "disabled")
@@ -150,6 +194,9 @@ def main(args):
         menu.open_menu(sys.modules[__name__])
     elif len(args) == 5 and args[0] == "install":
         install(settings(*args[1:]))
+        permission_message()
+    elif args == ["permission"]:
+        permission_message()
     elif args == ["check"] or (len(args) == 2 and args[0] == "check"):
         check(args[1] if len(args) == 2 else None)
     elif args == ["pause"]:
@@ -176,7 +223,7 @@ def main(args):
             print("登録解除の通知を送れませんでした", type(e).__name__)
         print("Agent removed. Settings and logs retained.")
     else:
-        sys.exit("bash watchdog/install.sh menu | install PANEL HH:MM HH:MM DAYS | check | pause | resume | uninstall")
+        sys.exit("bash watchdog/install.sh menu | install PANEL HH:MM HH:MM DAYS | permission | check | pause | resume | uninstall")
 
 
 if __name__ == "__main__":

@@ -85,17 +85,23 @@ def run(setup):
     available = [('install','設置・設定変更'), ('check','状態を確認')]
     if installed:
         available.extend([('resume','監視を再開') if paused else ('pause','監視を一時停止'),
-                          ('uninstall','番犬の登録を解除')])
+                          ('uninstall','番犬の登録を解除'),
+                          ('permission','Chrome操作権限の確認・取得')])
     selected = dialog('choose', status, *[label for _,label in available])
     action, label = available[int(selected)-1]
-    if action == 'install':
+    prompt = 'Chromeを開いた状態で進めてください。操作の許可を求められたら「OK」を選びます。最大90秒かかります。'
+    if action == 'permission':
+        dialog('confirm', prompt, '確認する')
+        dialog('info', setup.permission_message())
+    elif action == 'install':
         config = choose_config(setup, saved)
         note = '\n保守中のため、設置後に「監視を再開」を選んでください。' if paused else ''
         dialog('confirm', summary(config)+'\n'+config['url']+
-               '\n心拍途絶時は展示用Chromeの全ウィンドウを閉じて再起動することがあります。'+note, '設置する')
+               '\n心拍途絶時は展示用Chromeの全ウィンドウを閉じて再起動することがあります。'+note+'\n'+prompt, '設置する')
         setup.install(config)
+        permission = setup.permission_message()
         setup.check()
-        dialog('info', '設置と登録を確認しました。\n'+summary(config)+note+
+        dialog('info', '設置と登録を確認しました。\n'+summary(config)+note+'\n'+permission+
                '\n約30秒後、リモコンの稼働状況を確認してください。')
     elif action == 'check':
         if not installed:

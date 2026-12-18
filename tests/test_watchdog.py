@@ -221,7 +221,61 @@ class WatchdogMenu(unittest.TestCase):
             self.assertEqual(config['days'],[6,7])
             self.assertEqual(config['end'],1260)
 
-    def test_menu_install_pause_resume_remove(self):
+    def test_permission_through_agent(self):
+        self.plist.touch()
+        app = self.root/'app'
+        app.mkdir()
+        shutil.copy(ROOT/'watchdog/guard.py', app)
+        (app/'disabled').touch()
+        (app/'settings.json').write_text('{}')
+        (app/'permission-result.json').write_text('{"token":"old","result":"allowed"}')
+        def launch(args, **kw):
+            if args[1]=='start':
+                self.assertEqual(args[2],setup_guard.LABEL)
+                guard.main()
+            return 0
+        with patch.object(guard,'ROOT',str(app)), patch.object(guard,'CONFIG',str(app/'settings.json')), \
+             patch.object(sys,'argv',['guard.py','tick']), patch('subprocess.call',side_effect=launch), \
+             patch.object(guard,'tick') as tick, patch.object(guard,'probe_chrome') as probe:
+            for result in ['denied','closed','failed','timeout','allowed']:
+                probe.return_value=result
+                with patch.object(menu,'dialog',side_effect=['5','yes','ok']) as dlg:
+                    setup_guard.main(['menu'])
+                    self.assertEqual(dlg.call_args.args[1],setup_guard.PERMISSION_HELP[result])
+            tick.assert_not_called()
+            self.assertTrue((app/'disabled').exists())
+            self.assertFalse((app/'permission-request.json').exists())
+            self.assertEqual(probe.call_count,5)
+
+    def test_expired_request_and_old_install(self):
+        self.plist.touch()
+        app = self.root/'app'
+        app.mkdir()
+        (app/'guard.py').write_text('# old')
+        self.assertEqual(setup_guard.permission(),'update')
+        (app/'permission-request.json').write_text('{"at":0,"token":"expired"}')
+        with patch.object(guard,'ROOT',str(app)), patch.object(guard,'probe_chrome') as probe:
+            self.assertFalse(guard.permission_tick())
+            probe.assert_not_called()
+
+    def test_probe_is_read_only_and_bounded(self):
+        with patch('subprocess.Popen') as launch, patch('time.sleep'):
+            proc=launch.return_value
+            proc.returncode=0
+            proc.poll.return_value=0
+            proc.communicate.return_value=(b'allowed\n',None)
+            self.assertEqual(guard.probe_chrome(),'allowed')
+            cmd=launch.call_args.args[0]
+            self.assertEqual(cmd[:2],['/usr/bin/osascript','-e'])
+            self.assertIn('count windows',cmd[2])
+            for word in ['reload','activate','quit','open ','URL of']:
+                self.assertNotIn(word,cmd[2])
+            proc.poll.return_value=None
+            self.assertEqual(guard.probe_chrome(),'timeout')
+            proc.kill.assert_called_once()
+
+    @patch.object(setup_guard,'permission',return_value='allowed')
+    def test_menu_install_pause_resume_remove(self, permission):
         def choose(*answers):
             with patch.object(menu,'dialog',side_effect=answers):
                 setup_guard.main(['menu'])
@@ -229,6 +283,7 @@ class WatchdogMenu(unittest.TestCase):
         with patch.object(guard,'request',return_value=server) as req, \
              patch('subprocess.call',return_value=0), patch('subprocess.check_call') as cmd:
             choose('1','2','2','yes','ok')
+            permission.assert_called_once()
             self.assertTrue(self.plist.exists())
             settings = self.root/'app'/'settings.json'
             original=settings.read_bytes()
