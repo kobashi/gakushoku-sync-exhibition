@@ -30,11 +30,82 @@ function bezelPixels(settings){
   return programme && url===80 ? 105 : url;
 }
 const bezel=bezelPixels(water);
+// Local RMS and peak only. No audio output, recording or sample upload.
+function suddenSound(m,rms,peak,sensitive){
+ const floor=m.floor||.004;
+ const hit=m.samples++>=28 && rms>Math.max(sensitive?.012:.026,floor*(sensitive?2.2:3.3))
+           && peak>(sensitive?.055:.105);
+ m.floor=floor+.055*(Math.min(rms,floor*4)-floor);
+ return hit;
+}
+let mic=null;
+function stopMic(){
+ const m=mic;
+ if(!m)return;
+ mic=null;
+ clearInterval(m.timer);
+ clearTimeout(m.poll);
+ m.stream?.getTracks().forEach(t=>t.stop());
+ m.ctx?.close().catch(()=>{});
+}
+addEventListener('pagehide',stopMic);
+function updateMic(){
+ if(!programme||!panel||!['normal','sensitive'].includes(water.sound))return stopMic();
+ if(mic)return;
+ const m=mic={status:'waiting',samples:0,last:-1e5};
+ async function poll(hit=false){
+   if(m!==mic)return;
+   const id=m.id=(m.id||0)+1;
+   clearTimeout(m.poll);
+   try{
+     const res=await fetch('/aquarium-sound',{method:'POST',headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({panel,status:m.status,hit}),signal:AbortSignal.timeout(1200)});
+     const a=await res.json();
+     if(m!==mic)return;
+     if(a.active===false)return stopMic();
+     if(a.alarmAt>(water.alarmAt||0))Object.assign(water,{alarmAt:a.alarmAt,runs:a.runs});
+   }catch{}
+   if(m===mic&&m.id===id)m.poll=setTimeout(poll,200);
+ }
+ poll();
+ (async()=>{
+   if(!navigator.mediaDevices?.getUserMedia){m.status='missing';return}
+   try{
+     const stream=await navigator.mediaDevices.getUserMedia({video:false,
+       audio:{channelCount:1,echoCancellation:false,autoGainControl:false,noiseSuppression:false}});
+     if(m!==mic){stream.getTracks().forEach(t=>t.stop());return}
+     m.stream=stream;
+     const ctx=m.ctx=new AudioContext(),an=ctx.createAnalyser();
+     an.fftSize=2048;
+     m.source=ctx.createMediaStreamSource(stream);
+     m.source.connect(an);
+     const buf=new Float32Array(an.fftSize);
+     ctx.resume().catch(()=>{});
+     m.timer=setInterval(()=>{
+       if(stream.getAudioTracks()[0].readyState==='ended'){m.status='missing';clearInterval(m.timer);return}
+       if(ctx.state!=='running'){m.status='paused';return}
+       m.status='ready';
+       an.getFloatTimeDomainData(buf);
+       let energy=0,peak=0;
+       for(const v of buf){energy+=v*v;peak=Math.max(peak,Math.abs(v))}
+       const now=performance.now();
+       if(suddenSound(m,Math.sqrt(energy/buf.length),peak,water.sound==='sensitive')&&now-m.last>1200){
+         m.last=now;poll(true);
+       }
+     },32);
+   }catch(e){
+     m.stream?.getTracks().forEach(t=>t.stop());
+     m.status=e.name==='NotAllowedError'?'blocked':'missing';
+   }
+ })();
+}
+
 // Keep the return path to Christmas alive even on a panel without WebGL.
 if(programme){
   let lastReport=0;
   async function watchSelection(){
     try{
+      const before=water.alarmAt;
       const res=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout(3000)});
       const state=await res.json();
       if(state.content&&state.content!==programme){location.reload();return}
@@ -43,7 +114,10 @@ if(programme){
         if(bezelPixels(state.aquarium)!==bezel||
            (interaction==='1'&&(water.detector!==state.aquarium.detector||water.scan!==state.aquarium.scan))){location.reload();return}
         const resize6=panel===6&&water.height6!==state.aquarium.height6;
+        if(state.aquarium.alarmAt<water.alarmAt&&before!==water.alarmAt)
+          Object.assign(state.aquarium,{alarmAt:water.alarmAt,runs:water.runs});
         water=state.aquarium;
+        updateMic();
         if(resize6)resize();
       }
       cameraDebug=!!state.aquariumDebug;
@@ -54,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.2',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.3',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -535,16 +609,33 @@ function jellyPose(i,t){
  const y=.44+(track-.44)*(.44+.56*scale);
  return {x,y,r,phase,angle,jet,depth,pitch,turn:current,drift:-.09*dir+.13*sin(wave)+.075*current};
 }
-function fishPose(i,t){
+// Distance is the integral of a short accelerating burst with a longer coast.
+// Retain the completed distance and three whole tail beats across events.
+function escapePose(i,age,runs){
+ const duration=2.6+.15*i;
+ const u=Math.min(1,Math.max(0,(age-.035*i)/duration));
+ const v=1-u;
+ const progress=1-v**5*(1+5*u);
+ const effort=12*u*v**4;
+ return {extra:(runs+progress)*(.74+.073*i),beat:3*TAU*progress,effort};
+}
+function warningGlow(age,i){
+ const a=age-.009*(i%11);
+ if(a<=0||a>=8)return 0;
+ const rise=Math.min(1,a/.22),fade=Math.min(1,(8-a)/6.5);
+ return rise*rise*(3-2*rise)*fade*fade*(3-2*fade)*(2.7+.44*Math.cos(4.4*a+i*.23));
+}
+function fishPose(i,t,age=Infinity){
+ const burst=escapePose(i,age,water.runs||0);
  const dir=i%2?-1:1,period=81+i*7,cycle=4.7+.38*i;
  const u=TAU*mod(t/cycle+i*.37,1)-1.1;
  // Integral of the mean-free part of (1+cos u)^3 / 2.5.
  // Positive speed even between bursts, with a continuous tailbeat phase.
  const surge=1.5*sin(u)+.3*sin(2*u)+sin(3*u)/30;
  const travel=mod(t,period)+.79*cycle/TAU*surge;
- const x=mod(.69+i*2.38+dir*travel/period*(span+.4),span+.4)-.2;
- const effort=(.5+.5*cos(u+.48))**3;
- const phase=mod(7.6*t+i+4.55*cycle/TAU*surge,TAU);
+ const x=mod(.69+i*2.38+dir*(travel/period*(span+.4)+burst.extra),span+.4)-.2;
+ const effort=Math.max(burst.effort,(.5+.5*cos(u+.48))**3);
+ const phase=mod(7.6*t+i+burst.beat+4.55*cycle/TAU*surge,TAU);
  const dive=(.34-.017*i)*t+i*3.1-1.6;
  const depth=.5-.5*cos(dive);
  const scale=1/(1+2.25*depth);
@@ -554,11 +645,11 @@ function fishPose(i,t){
  return {x,y:.48+(y-.48)*(.38+.62*scale),dir,phase,angle,effort,depth,yaw,r:(.113+.012*i)*scale};
 }
 // Sort only the 28 animals, independent of panel and quality.
-function inhabitants(t){
+function inhabitants(t,age){
  const list=[];
  // Preserve the hero and distribute remaining animals over all panels.
  for(let i=0;i<23;i++)if(i===22||(i*7)%22<water.density-1)list.push({i,...jellyPose(i,t)});
- for(let i=0;i<water.fish;i++)list.push({i,...fishPose(i,t)});
+ for(let i=0;i<water.fish;i++)list.push({i,...fishPose(i,t,age)});
  return list.sort((a,b)=>b.depth-a.depth);
 }
 // One continuous glass plane. The snails stay fixed while distant objects
@@ -882,7 +973,8 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  gl.bindBuffer(gl.ARRAY_BUFFER,dots);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
  gl.drawArrays(gl.POINTS,0,low?900:1800);
  const visible=(x,r)=>x+r>=left&&x-r<=left+width;
- const creatures=inhabitants(t);
+ const age=water.alarmAt?seconds-water.alarmAt/1000:Infinity;
+ const creatures=inhabitants(t,age);
  let layer=0;
  for(const pose of creatures){
    while(layer<reefs.length && reefs[layer].depth>=pose.depth)
@@ -908,7 +1000,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    const color=hero?[.36,.88,1]:i%4===0?[.77,.45,1]:i%3===0?[.27,1,.87]:[.32,.68,1];
    const tint=color.map((a,k)=>a*(far?.66:hero?1:.79)*Math.exp(-depth*[2.38,1.36,.85][k]));
    const flash=Math.max(0,1-Math.abs(x-crest)/1.25);
-   const glow=water.glow*(1+.43*(.5+.5*sin(phase-.7))**3)+1.35*flash*flash;
+   const glow=water.glow*(1+.43*(.5+.5*sin(phase-.7))**3)+1.35*flash*flash+warningGlow(age,i);
    const args=['view',view,'center',[x,y],'rot',[cos(angle),sin(angle)],'radius',r,'tint',tint];
    halo(...args,'gain',.105*glow);quad();
    const motion=['pitch',pitch,'phase',phase,'t',mod(t,TAU*5),'glow',glow];

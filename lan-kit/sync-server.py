@@ -664,6 +664,7 @@ WATER_OPTIONS = {
     "glow": (1, .65, 1.4),
     "density": (23, 12, 6),
     "fish": (5, 2, 0),
+    "sound": ("off", "normal", "sensitive"),
     "snails": (3, 0),
     "gain": (1, .5, 1.35),
     "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
@@ -697,6 +698,38 @@ CAMERA_PREF = False
 WATER = _water_defaults()
 WATER_OFFSET = 0
 WAVE_AT = 0
+
+
+# Volatile, wall-clock effects. The completed distance is retained so fish
+# never jump back to their pre-burst positions when another sound arrives.
+ALARM = {"alarmAt": 0, "runs": 0}
+MICS = {}
+
+
+def sound_event(now, delay):
+    # CTL_LOCK held. Combine reports from all panels and ignore echoes.
+    if ALARM["alarmAt"] and now-ALARM["alarmAt"] < 9000:
+        return
+    if ALARM["alarmAt"]:
+        ALARM["runs"] += 1
+    ALARM["alarmAt"] = now + delay
+
+
+def sound_poll(data):
+    if not isinstance(data, dict):
+        raise ValueError()
+    panel, status, hit = data.get("panel"), data.get("status"), data.get("hit")
+    if (type(panel) is not int or not 1 <= panel <= 6 or type(hit) is not bool
+            or status not in ("ready", "waiting", "blocked", "missing", "paused")):
+        raise ValueError()
+    with CTL_LOCK:
+        now = int(time.time()*1000)
+        active = CONTENT != "christmas" and WATER["sound"] != "off"
+        if active:
+            MICS[str(panel)] = (now, status)
+            if hit and status == "ready":
+                sound_event(now, 320)
+        return dict(ALARM, active=active)
 
 
 def _valid_option(key, value):
@@ -733,6 +766,9 @@ def _water_command(cmd, data):
         if CONTENT == "christmas":
             raise ValueError("aquarium inactive")
         now = int(time.time()*1000)
+        if cmd == "aquarium.alarm":
+            sound_event(now, 1500 if WATER["sound"] == "off" else 320)
+            return
         if cmd == "aquarium.wave":
             WAVE_AT = now + 1800
             return
@@ -752,6 +788,8 @@ def _water_command(cmd, data):
         geometry = LENS_KEYS + PITCH_KEYS + ("spacing", "fusion", "scan")
         with VIEW_LOCK:
             changed = any(new[k] != WATER[k] for k in geometry)
+            if new["sound"] == "off":
+                MICS.clear()
             WATER = new
             if changed:
                 VIEW.__init__()
@@ -807,6 +845,8 @@ def _select_content(name, switch=False, camera_only=False):
         camera = CAMERA_PREF if name == "christmas" else name == "aquarium-camera"
         _save_selection(name, WATER, camera)
         if name == "christmas":
+            MICS.clear()
+            ALARM.update(alarmAt=0, runs=0)
             WAVE_AT = 0
         if name != CONTENT:
             PREVIEW.update(panel=0, until=0)
@@ -817,6 +857,11 @@ def _select_content(name, switch=False, camera_only=False):
         CONTENT, CAMERA_PREF = name, camera
 
 
+def water_snapshot(now):
+    mics = dict((k, v) for k, (at, v) in MICS.items() if now-at < 4000)
+    return dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT, mics=mics, **ALARM)
+
+
 def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
@@ -824,7 +869,7 @@ def ctl_snapshot():
         preview = PREVIEW["panel"] if now < min(PREVIEW["until"], DEBUG_UNTIL) else 0
         watchdog_epoch = WATCHDOG_EPOCH
         camera = CAMERA_PREF
-        aquarium = dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT)
+        aquarium = water_snapshot(now)
         exhibit = dict(CTL["exhibit"])
         inter = dict(CTL["inter"])
         dice = dict(CTL["dice"])
@@ -871,7 +916,7 @@ def ctl_command(data):
                         camera_only=True)
     elif cmd == "content.select":  # compatibility with v3.6 remote
         _select_content(data.get("content"))
-    elif cmd in ("aquarium.set", "aquarium.reset", "aquarium.wave"):
+    elif cmd in ("aquarium.set", "aquarium.reset", "aquarium.wave", "aquarium.alarm"):
         _water_command(cmd, data)
     elif cmd in ("exhibit.force", "exhibit.auto"):
         with CTL_LOCK:
@@ -1414,6 +1459,15 @@ def handle_view(handler):
 
 
 def handle_post(handler):
+    if handler.path == "/aquarium-sound":
+        try:
+            size = int(handler.headers.get("Content-Length") or 0)
+            if not 0 < size <= 256:
+                raise ValueError()
+            reply = sound_poll(json.loads(handler.rfile.read(size).decode("utf8")))
+        except ValueError:
+            return _send_json(handler, 400, {"error": "bad sound event"})
+        return _send_json(handler, 200, reply)
     if handler.path == "/aquarium-debug":
         return handle_metrics(handler)
     if handler.path == "/aquarium-view":
@@ -1569,7 +1623,7 @@ def handle_get(handler):
     if handler.path.split("?", 1)[0] in ("/", "/index.html"):
         with CTL_LOCK:
             content = CONTENT
-            water = dict(WATER, offset=WATER_OFFSET, waveAt=WAVE_AT)
+            water = water_snapshot(int(time.time()*1000))
         with open(os.path.join(HERE, CONTENT_PAGES[content]), "rb") as f:
             data = f.read()
         # The standalone aquarium.html preview never follows remote commands.

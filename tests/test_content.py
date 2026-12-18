@@ -96,6 +96,38 @@ class Selection(unittest.TestCase):
         self.select('aquarium-camera', 400)
         self.select('aquarium')
 
+    def test_sound(self):
+        cmd = self.server['ctl_command']
+        def sound(n, status='ready', code=200):
+            req = Request('/aquarium-sound', dict(panel=n,status=status,hit=True))
+            self.server['handle_post'](req)
+            self.assertEqual(req.code,code)
+            return json.loads(req.wfile.getvalue())
+        self.select('aquarium')
+        self.assertFalse(sound(1)['active'])
+        sound(0,code=400)
+        sound(1,'unknown',400)
+        cmd(dict(cmd='aquarium.set',key='sound',value='normal'))
+        with patch('time.time',return_value=100):
+            self.assertEqual(sound(1,'blocked')['alarmAt'],0)
+            for n in range(1,7):
+                self.assertEqual(sound(n)['alarmAt'],100320)
+            self.assertEqual(len(self.server['ctl_snapshot']()['aquarium']['mics']),6)
+        with patch('time.time',return_value=109):
+            self.assertEqual(sound(3)['runs'],0)
+        with patch('time.time',return_value=110):
+            self.assertEqual(sound(3)['runs'],1)
+        self.select('christmas')
+        self.assertFalse(sound(1)['active'])
+        self.start()
+        self.select('aquarium')
+        water=self.server['ctl_snapshot']()['aquarium']
+        self.assertEqual((water['sound'],water['alarmAt']),('normal',0))
+        cmd=self.server['ctl_command']
+        cmd(dict(cmd='aquarium.reset'))
+        self.assertGreater(cmd(dict(cmd='aquarium.alarm'))['aquarium']['alarmAt'],0)
+        self.assertFalse(sound(2)['active'])
+
     def test_water_settings(self):
         command = self.server['ctl_command']
         with self.assertRaises(ValueError):

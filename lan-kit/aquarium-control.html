@@ -99,14 +99,17 @@
   <section id="waterControls" hidden>
     <h2>漂光　水槽の演出</h2>
     <div id="waterGroups"></div>
+    <p id="micStatus" class="note"></p>
+    <button id="alarmTest">警戒反応を試す</button>
     <button id="waterWave">光の波を流す<small>左端から右端まで約12秒</small></button>
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.2</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.3</small>
 </main>
 <script>
 var waterFields = [
+  ['sound','音への反応（各台のマイク）',[['オフ','off'],['標準','normal'],['高感度','sensitive']]],
   ['scene','水の色',[['深い青','blue'],['青緑','lagoon'],['夜の海','night']]],
   ['speed','遊泳速度',[['ゆっくり',.6],['標準',1],['速め',1.4]]],
   ['glow','クラゲの発光',[['控えめ',.65],['標準',1],['強め',1.4]]],
@@ -144,6 +147,8 @@ waterFields.forEach(function(field){
   group.appendChild(row);
   document.getElementById('waterGroups').appendChild(group);
 });
+const alarmTest=document.getElementById('alarmTest');
+alarmTest.onclick=()=>sendWater({cmd:'aquarium.alarm'});
 waveButton.onclick=function(){sendWater({cmd:'aquarium.wave'});};
 resetButton.onclick=function(){
   if(confirm('漂光の設定を初期値に戻しますか？ 表示中の展示とクリスマスの設定は変わりません。'))
@@ -161,6 +166,13 @@ function renderWater(){
       btn.disabled=savingContent;
     });
   });
+  const left=settings.alarmAt+9000-state.now;
+  alarmTest.disabled=savingContent||left>0;
+  alarmTest.textContent=left>9000?'全台で開始準備中':left>0?'警戒・回復中　残り'+Math.ceil(left/1000)+'秒':'警戒反応を試す';
+  const labels={ready:'検出中',waiting:'準備中',blocked:'許可なし',missing:'利用不可',paused:'音声停止'};
+  document.getElementById('micStatus').textContent=settings.sound==='off'?
+    'マイク停止設定。試演はマイク不要です。':
+    '音声の保存・送信なし。'+[1,2,3,4,5,6].map(i=>i+'台目 '+(labels[settings.mics?.[i]]||'応答待ち')).join('　');
   var ms=settings.waveAt-state.now;
   var running=settings.waveAt>0 && ms>-12000;
   waveButton.disabled=savingContent||running;
