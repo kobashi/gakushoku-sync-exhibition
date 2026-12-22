@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.11',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.12',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -297,7 +297,14 @@ void main(){
    float z=glassZ+(level-glass.y)/ray.y;
    if(z<screen.z){
      float sx=glass.x+ray.x*(z-glassZ);
-     vec2 p=vec2(sx*.28,z*.133);
+     // Compress only ripple coordinates about the fixed wall centre. The
+     // true intersection still controls the waterline, parallax and fade.
+     // 0.082 per LCD height leaves some convergence at the 2 m viewpoint.
+     float scale=1./(1.+.082*z);
+     vec2 p=vec2((sx-eye.w)*.34,z*.092)*scale;
+     // Noise clamps in T. Keep even the nearest facets above the lower edge
+     // for the full flow cycle, otherwise a single texel row streaks across Z.
+     p.y+=.5;
      vec2 swell=texture2D(n,p*.042+flow*.24).rg-.5;
      vec2 q=p+vec2(.038,.048)*swell;
      vec2 facet=texture2D(n,q*vec2(.16,.31)-flow*.41).gb-.5;
