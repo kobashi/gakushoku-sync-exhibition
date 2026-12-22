@@ -2,6 +2,12 @@
 
 本番の切り替えは [LANキットの更新手順](README.md) を参照。以下の直接URLは単独試写用。WebGL 1 が有効な Chrome が必要。通常版はカメラを使わない。単独試写ではリモコン・ハートビート・展示切替を使用しない。
 
+## リモコンと操作説明書（rc.14）
+
+rc.13からは台1の配信フォルダに aquarium-control.html、aquarium-debug.html、aquarium-debug.pdf、selector.html、aquarium.html を配置。同期サーバの再起動は不要。リモコンを再読み込みする。展示ページの変更はバージョン表示用のみ。
+
+漂光のリモコン上部にスマホ用の説明書と印刷用PDFがある。視差ありで「視差・追従・カメラ探索」とマーカー校正が表示される。デバッグモードでは台のカードを選び、必要な項目を開く。
+
 ## 追跡座標の安定化と遠距離探索（rc.13）
 
 rc.12からは台1の配信フォルダをバックアップし、同期サーバを停止して sync-server.py、aquarium.html、aquarium-control.html、selector.html、head/view.js、head/zoom.js を更新する。同期サーバを起動し、6台とリモコンを再読み込みする。番犬の再登録は不要。

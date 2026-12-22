@@ -5,13 +5,13 @@ import subprocess
 import sys
 import zipfile
 
-VERSION = "3.9.0-rc.13"
+VERSION = "3.9.0-rc.14"
 WATCH = ['番犬の設定.command', 'chrome-kiosk-v3-server.zsh', 'chrome-kiosk-v3.zsh']
 WATCH += ['watchdog/'+f for f in ('README.md', 'guard.py', 'install.sh', 'setup_guard.py',
                                    'menu.applescript', 'menu.py', 'reload.applescript')]
 SERVER = ['sync-server.py', 'index.html', 'control.html', 'aquarium.html',
           'aquarium-control.html', 'remote.css', 'remote.js', 'selector.html',
-          'README.md', 'AQUARIUM.md']
+          'README.md', 'AQUARIUM.md', 'aquarium-debug.html', 'aquarium-debug.pdf']
 
 
 def build(output):

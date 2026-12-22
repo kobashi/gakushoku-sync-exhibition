@@ -3,7 +3,7 @@
 @page{size:A4;margin:0}
 *{box-sizing:border-box}body{margin:0;background:#e4edef;font:15px/1.6 "Noto Sans CJK JP",sans-serif;color:#163246}section{background:white;margin:18px auto;max-width:210mm;padding:15mm 16mm;break-after:page}section:last-child{break-after:auto}header{border-bottom:2px solid #13807e;color:#116964;font-weight:bold;letter-spacing:.07em;padding-bottom:9px}b{color:#075f63}header span{float:right}h1{font-size:27px;margin:19px 0 10px}h2{font-size:18px;margin:18px 0 6px;color:#075f63}p{margin:7px 0}aside{padding:12px 16px;background:#e5f6f3;border-left:4px solid #108079;margin:14px 0}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 9px;border-bottom:1px solid #bdd4d8;vertical-align:top;text-align:left}td:first-child{width:27%;font-weight:bold}th{background:#12394a;color:white}ol{padding-left:1.6em}li{margin:7px 0}svg{width:100%;display:block;margin:10px auto}small{color:#486878}a{color:#006a79}@media print{body,section{background:white;margin:0}section{height:297mm}*{print-color-adjust:exact}}@media screen and (max-width:660px){section{padding:16px}h1{font-size:22px}td{padding:6px}header{font-size:12px}}
 </style>
-<section><header>漂光　｜　6面展示　　v3.9.0-rc.13 <span>01 / 04</span></header>
+<section><header>漂光　｜　6面展示　　v3.9.0-rc.14 <span>01 / 04</span></header>
 <h1>デバッグ画面の見方</h1>
 <p>展示セレクタで「漂光」を選び、アクアリウムのリモコンで「視差あり」にします。「デバッグモード　視点・6台の負荷」を開き、調べたい台のカードを押します。</p>
 <aside><b>どの台が追っているかを見る</b>　「採用カメラに追従」を押します。台を選ぶ操作は確認画面の切替です。追跡に使うカメラは自動で決まります。</aside>
@@ -19,10 +19,10 @@
 <tr><td>青い帯・上下線</td><td>顔を探す上下範囲です。スライダー操作中は変更案を示します。「範囲を適用」で確定します。</td></tr>
 <tr><td>緑・水色の楕円</td><td>確認した顔の位置。緑は採用・基準台、水色はほかの台です。上下の余白が小さいと立ち上がったときに見切れます。</td></tr>
 <tr><td>上段の緑点</td><td>6台で共有する左右の視点。追従率は視差への反映割合です。100%でも測定誤差はあります。</td></tr></table>
-<h2>画面下の俯瞰図</h2>
+<h2>「三角測量・俯瞰図」を開く</h2>
 <p>下が台1〜6、上が客席。緑点は測量位置、黄点は約160ミリ秒先の予測、線は軌跡です。「参考値」は描画に採用していない測量値です。水槽の視点にはさらに補間と速度制限がかかるので、軌跡と同時には動きません。</p>
 </section>
-<section><header>漂光　｜　カメラの校正 <span>02 / 04</span></header>
+<section id="marker"><header>漂光　｜　カメラの校正 <span>02 / 04</span></header>
 <h1>180 mmマーカーで1台ずつ合わせる</h1>
 <aside><b>1 mで安定するなら、基準距離を1000 mmにして校正できます。</b><br>観覧者や撮影カメラが2 m先でも、校正の紙を2 m先に置く必要はありません。</aside>
 <table><tr><th>保存される値</th><th>何に使うか</th></tr>
@@ -31,7 +31,7 @@
 <tr><td>上下角</td><td>レンズと同じ高さのマーカーの縦ずれから、見上げ・見下ろし角を補正します。</td></tr></table>
 <p>対象の1台だけを更新します。台間隔、取付高さ差、液晶の傾き、水面、仮想目線、撮影用カメラの画角は変わりません。</p>
 <svg viewBox="0 0 660 125" xmlns="http://www.w3.org/2000/svg"><rect width="660" height="125" rx="8" fill="#eef5f7"/><g font-size="15" fill="#163246"><text x="15" y="24">横から見た配置</text><rect x="89" y="42" width="12" height="72" fill="#294b62"/><circle cx="101" cy="49" r="6" fill="#16847c"/><path stroke="#16847c" stroke-dasharray="6 5" stroke-width="2" d="M108 49H539"/><path d="M540 12V86" stroke="#152f42" stroke-width="6"/><circle cx="540" cy="49" r="5" fill="#16847c"/><text x="22" y="54">レンズ</text><text x="550" y="54">黒枠の中心</text><text x="260" y="39">同じ高さ</text><text x="172" y="88">レンズから紙までの実測値　例 1000 mm</text></g></svg>
-<ol><li>「視差あり」で本番のカメラ探索方式を選びます。「実寸マーカーでカメラを校正」からA4を100%で印刷。黒枠の外寸を定規で測り、180 mm角か確認します。</li>
+<ol><li>「視差あり」で「視差・追従・カメラ探索」から本番の方式を選びます。「実寸マーカーでカメラを校正」からA4を100%で印刷。黒枠の外寸を定規で測り、180 mm角か確認します。</li>
 <li>紙を平らな板に固定し、対象レンズの真正面に置きます。紙は鉛直にし、上から見て展示の列と平行にします。中心はレンズと同じ高さにします。</li>
 <li>対象台と実測距離を入力し「校正開始」。6台に的が出ます。紙は1〜2秒動かさず、数値が安定したら「測定値を保存」を押し、対象台と距離を確認します。</li>
 <li>保存後、紙の向きを保って左右・上下に動かします。青は65 cm奥、白はガラス面、橙は7.5 cm手前。白は固定、青と橙は逆方向に動きます。＊は表示位置を端で制限した印です。</li>
@@ -56,7 +56,7 @@
 <tr><td>RECOVERY</td><td>顔を見失い、前の位置を中心に探索範囲を広げています。</td></tr>
 <tr><td>GUIDED</td><td>ほかの台の測量結果を手掛かりに、予測位置を探しています。</td></tr></table>
 <h2>選択したiMacで入力を確認する</h2>
-<p>対象の台を選び「○台目に入力画像を表示」を押します。左はモデル入力、右は原画全体。水色の枠は切り出し範囲、黄色い点は移動予測です。映像はリモコンには送られません。周囲の人にも見えるので確認後は停止します。約60秒で自動停止します。</p>
+<p>台を選び「検出範囲・入力画像プレビュー」で「○台目に入力画像を表示」を押します。左はモデル入力、右は原画全体。水色の枠は切り出し範囲、黄色い点は移動予測です。映像はリモコンには送られません。周囲の人にも見えるので確認後は停止します。約60秒で自動停止します。</p>
 </section>
 <section><header>漂光　｜　現地チェック <span>04 / 04</span></header>
 <h1>読めない・揺れるときの確認順</h1>

@@ -4,9 +4,23 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>漂光｜アクアリウム リモコン</title>
 <link rel="stylesheet" href="/remote.css">
+<style>
+.guide{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:8px 0}
+.guide a{padding:9px 0;text-decoration:underline;text-underline-offset:4px}
+details{border-top:1px solid #304861;margin-top:8px}
+details>summary, #diagnostics details>summary{padding:12px 0;color:#a6e4fc;cursor:pointer;font-weight:600}
+details[open]>summary{color:#80e4cf}
+#diag{border:0;margin:0}
+#diagnostics #diag>summary{padding:4px 0}
+fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-radius:10px}
+#waterControls select,#waterControls input,#calibration select,#calibration input{font:inherit;background:#193856;color:white;border:1px solid #527899;border-radius:6px;padding:6px}
+#waterWave,#alarmTest{width:100%;margin:4px 0}
+#stations{margin-bottom:12px}
+</style>
 <main>
 <a href="/control">‹ 展示切替へ</a>
 <h1>漂光　アクアリウム</h1>
+<div class="guide"><a href="/aquarium-debug.html" target="_blank" rel="noopener">視差・デバッグ操作説明書 ↗</a><a href="/aquarium-debug.pdf" target="_blank" rel="noopener">PDF・印刷 ↗</a></div>
 <div id="status" role="status">接続中…</div>
 <div id="error" role="alert"></div>
 <p id="inactive" hidden>展示切替で「漂光」を選ぶと操作できます。</p>
@@ -19,7 +33,9 @@
 <p>視差ありでは、無人時も検出を続けます。映像の記録・送信は行いません。</p>
 </section>
 <section id="calibration" hidden>
-<h2>実寸マーカーでカメラを校正</h2>
+<details id="tracking"><summary>視差・追従・カメラ探索</summary></details>
+<details id="markerSetup"><summary>実寸マーカーでカメラを校正</summary>
+<a href="/aquarium-debug.html#marker" target="_blank" rel="noopener">校正の手順を見る ↗</a>
 <p><a href="/head/marker-180mm.pdf" target="_blank" rel="noopener">A4マーカーを開く ↗</a>　倍率100％で印刷し、黒枠の外寸が180 mmか確認します。</p>
 <p>マーカーの中心を対象カメラと同じ高さで真正面に置き、紙を画面と平行にします。レンズから紙までの距離を測って入力してください。</p>
 <p><label>対象 <select id="calPanel"><option value="1">台1</option><option value="2">台2</option><option value="3">台3</option><option value="4">台4</option><option value="5">台5</option><option value="6">台6</option></select></label>
@@ -27,7 +43,7 @@
 <p id="calStatus" role="status" style="color:#94efdc;min-height:3em"></p>
 <div class="grid"><button id="calStart">校正開始</button><button id="calSave">測定値を保存</button><button id="calEnd">終了</button></div>
 <p>開始すると6面に的を表示し、5分後に自動終了します。保存後は紙を平行に保って動かし、青い奥の的と橙の手前の的の移動を確認します。白い的は固定です。</p>
-</section>
+</details></section>
 <section id="diagnostics" hidden>
 <style>
 #water-fish .grid,#water-tropical .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -45,15 +61,21 @@
 <details id="diag">
 <summary>デバッグモード　視点・6台の負荷</summary>
 <p>緑枠は採用中のカメラ。各台をタップすると、その台の検出位置を拡大表示します。</p>
+<div id="stations"></div>
+<p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
+<p>「顔」は直近5秒の顔候補あり／処理回数です。0/0は入力待ちです。各カードのYuNet／picoは実際の検出方式です。YuNetの起動に失敗するとpicoに切り替わります。距離は顔の幅16cm・水平画角60°を仮定した目安です。顔の大きさや画角で誤差が出ます。カメラ画像は送信しません。</p>
 <canvas id="map" width="900" height="770" aria-label="全体の共有視点と選択したカメラの頭の位置"></canvas>
 <output id="target">接続中…</output>
-<h3>水面と共有視点</h3>
+<details id="seaPanel"><summary>水面と共有視点</summary>
+
 <output id="seaInfo"></output>
 <p>いつもの観覧位置で静止して合わせます。補正は全台共通で、追従中の仮想視点にだけ適用します。水面の割合は遠方の減光を含まない目安です。</p>
 <button id="eyeCenter" disabled>今の目線を液晶中心に合わせる</button>
 <div class="grid"><button id="eyeDown">下げる 2 cm</button><button id="eyeReset">補正なし</button><button id="eyeUp">上げる 2 cm</button></div>
+</details>
 <button id="follow">採用カメラに追従</button>
 <label>拡大 <select id="zoom"><option value="1">1倍</option><option value="2">2倍</option></select></label>
+<details id="pitchPanel"><summary>カメラの上下角補正</summary>
 <fieldset id="mount" style="margin:14px 0;border:1px solid #41607d;border-radius:10px">
 <legend>カメラの上下角補正</legend>
 <label>対象 <select id="mountPanel">
@@ -64,14 +86,17 @@
 <strong id="degrees"></strong>
 <input id="pitch" type="range" min="-30" max="30" step="1" aria-label="上下角（度）" style="width:100%;padding:0;height:32px;margin:4px 0">
 <div class="grid"><button id="pitchDown">−1°</button><button id="level">水平 0°</button><button id="pitchUp">＋1°</button></div>
-<p>本体を上に向けたら＋、下に向けたら−。操作すると保存されます。黄色の破線は水平の目安です。</p>
+<p>本体を上に向けたら＋、下に向けたら−。操作すると保存されます。橙色の横破線は水平の目安です。</p>
 <p>カメラの向きは手で調整します。立つと顔が切れる場合は本体を少し上に向け、着席時と立位の両方で確認してください。</p>
 </fieldset>
+</details>
+<details id="floorPanel"><summary>三角測量・俯瞰図</summary>
 <canvas id="floor" width="900" height="580" aria-label="上から見た視野・視線と三角測量結果"></canvas>
 <output id="position"></output>
 <p>上が客席、下がiMac。水色は測量に使った視線、灰色はその他の視線、黄点は160ms先の予測、黄枠の台は予測探索中です。薄い扇形は選択した台の水平視野です。</p>
-<details id="calibration">
-<summary>カメラのキャリブレーション</summary>
+</details>
+<details id="manualLens">
+<summary>カメラのキャリブレーション（手動）</summary>
 <label>全台共通の中心間隔 <input id="spacing" type="number" min="450" max="800" style="width:5em"> mm</label>
 <button id="saveSpacing">間隔を保存</button>
 <fieldset id="optics">
@@ -87,11 +112,12 @@
 <button id="saveLens">選択した台の補正を保存</button>
 </fieldset>
 </details>
+<details id="previewPanel"><summary>検出範囲・入力画像プレビュー</summary>
 <fieldset id="inputControls" style="margin:14px 0;border:1px solid #41607d;border-radius:10px">
 <legend>検出範囲とモデル入力</legend>
 <p id="inputSize"></p>
 <button id="previewInput" style="width:100%;margin-top:8px">iMacに入力画像を表示</button>
-<p>上の「対象」で1台を選択してください。原画と入力画像はそのiMac上で周囲の人にも見えます。60秒後に自動停止します。リモコンには送信されません。</p>
+<p>上の台番号カードで1台を選択してください。原画と入力画像はそのiMac上で周囲の人にも見えます。60秒後に自動停止します。リモコンには送信されません。</p>
 <div class="grid"><button id="entire">全体</button><button id="upper">上半分</button><button id="central">中央半分</button></div>
 <label style="display:block">上端 <span id="topPct"></span><input id="roiTop" type="range" min="0" max="75" style="width:100%;padding:0;height:24px"></label>
 <label style="display:block">下端 <span id="bottomPct"></span><input id="roiBottom" type="range" min="25" max="100" style="width:100%;padding:0;height:24px"></label>
@@ -100,10 +126,9 @@
 <button id="applyROI" style="width:100%;margin-top:8px">範囲を適用</button>
 <p>青い帯が検出範囲です。上下に顔全体が収まる余白を確保してください。自動ズームは処理幅384pxを推奨。遠距離は「自動ズーム＋HD」で最大5倍。撮影解像度と処理幅によって上限は変わります。</p>
 </fieldset>
-<div id="stations"></div>
-<p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
-<p>「顔」は直近5秒の顔候補あり／処理回数です。0/0は入力待ちです。各カードのYuNet／picoは実際の検出方式です。YuNetの起動に失敗するとpicoに切り替わります。距離は顔の幅16cm・水平画角60°を仮定した目安です。顔の大きさや画角で誤差が出ます。カメラ画像は送信しません。</p>
-<h2 style="margin-top:18px">画面間の調整</h2>
+</details>
+<details id="displayPanel"><summary>ベゼル幅・台6の描画解像度</summary>
+
 <label>片側の幅 <input type="number" id="edge" min="0" max="160" step="1" value="105" style="width:78px"> px</label>
 <button id="applyEdge">全台に適用</button>
 <p>標準105px。次の画面に早く現れる場合は増やします。変更時は漂光の全画面を再読み込みします。</p>
@@ -111,21 +136,25 @@
 <div class="grid" id="limit6"><button>解除</button><button>810p</button><button>540p</button></div>
 <p>画面間の幅と解像度は保存されます。解像度を下げても表示サイズは変わりません。</p>
 </details>
+</details>
 </section>
   <section id="waterControls" hidden>
     <h2>漂光　水槽の演出</h2>
-    <div id="waterGroups"></div>
+    <button id="waterWave">光の波を流す<small>左端から右端まで約12秒</small></button>
+    <button id="alarmTest">警戒反応を試す</button>
+    <details id="appearance"><summary>水の色・遊泳速度・発光</summary></details>
+    <details id="animals"><summary>生き物の数・回遊</summary></details>
+    <details><summary>音への反応・マイク</summary><div id="audioFields"></div><p id="micStatus" class="note"></p></details>
+    <details><summary>水面・海底・奥行き・液晶の傾き</summary><div id="tankFields"></div>
     <label>液晶面の傾き　<select id="glassPanel"><option value="All">全台</option></select></label>
     <input id="glassAngle" type="number" min="-15" max="25" step=".1" required style="width:5em"> °
     <button id="applyGlass">傾きを適用</button>
     <p>垂直が0°。画面上端が奥へ倒れる向きがプラスです。カメラの上下角は別に設定します。変更は視差なしでも有効です。</p>
-    <p id="micStatus" class="note"></p>
-    <button id="alarmTest">警戒反応を試す</button>
-    <button id="waterWave">光の波を流す<small>左端から右端まで約12秒</small></button>
+    </details>
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
-    <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
+    <details><summary>設定の初期化</summary><button id="waterReset" class="auto">漂光の設定を初期値に戻す</button></details>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.13</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.14</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -172,7 +201,11 @@ waterFields.forEach(function(field){
     row.appendChild(btn);
   });
   group.appendChild(row);
-  document.getElementById('waterGroups').appendChild(group);
+  const category=field[0]==='sound'?'audioFields':
+    ['scene','speed','glow'].includes(field[0])?'appearance':
+    ['density','fish','tropical','snails','lure'].includes(field[0])?'animals':
+    ['surface','bottom','tank'].includes(field[0])?'tankFields':'tracking';
+  document.getElementById(category).appendChild(group);
 });
 const alarmTest=document.getElementById('alarmTest');
 alarmTest.onclick=()=>sendWater({cmd:'aquarium.alarm'});
@@ -238,7 +271,7 @@ cal('Save').onclick=()=>{
 function renderCalibration(s,busy){
   const c=s?.calibration;
   document.getElementById('calibration').hidden=s?.content!=='aquarium-camera';
-  if(c){cal('Panel').value=c.panel;cal('Dist').value=c.distance}
+  if(c){document.getElementById('markerSetup').open=true;cal('Panel').value=c.panel;cal('Dist').value=c.distance}
   cal('Panel').disabled=cal('Dist').disabled=cal('Start').disabled=busy||!!c;
   cal('Save').disabled=busy||!c?.fit||c.saved;
   cal('End').disabled=busy||!c;
@@ -594,6 +627,7 @@ async function pollDebug(){
  }catch{showDebug(lastDiag=null);output.textContent='診断通信エラー。サーバの更新を確認してください。'}
  finally{reading=false}
 }
+document.getElementById('previewPanel').ontoggle=e=>{if(!e.target.open)stopPreview()};
 diag.ontoggle=()=>{if(!diag.open)stopPreview();showDebug(lastDiag=null);if(diag.open)pollDebug()};
 setInterval(pollDebug,250);
 </script>
