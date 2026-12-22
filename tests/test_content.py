@@ -128,17 +128,42 @@ class Selection(unittest.TestCase):
         self.assertGreater(cmd(dict(cmd='aquarium.alarm'))['aquarium']['alarmAt'],0)
         self.assertFalse(sound(2)['active'])
 
+    def test_window_and_shoal(self):
+        self.select('aquarium-camera')
+        def put(k,v):
+            return self.server['ctl_command'](dict(cmd='aquarium.set',key=k,value=v))['aquarium']
+        for key,value in [('tiltAll',10),('tilt5',-4.5),('surface',140),('bottom',160),
+                          ('tank',3800),('tropical',50),('fish',50)]:
+            put(key,value)
+        for key,value in [('tiltAll',26),('tilt1',True),('tropical',51),('tank',0)]:
+            with self.assertRaises(ValueError):
+                put(key,value)
+        self.start()
+        w=self.server['ctl_snapshot']()['aquarium']
+        self.assertEqual([w[k] for k in ('fish','tropical','tilt2','tilt5','pitch5','surface','bottom','tank')],
+                         [50,50,10,-4.5,0,140,160,3800])
+        v=self.server['Viewpoint']()
+        for t in range(10000,20000,100):
+            s=v.update(t,4,[3.5,0,.1])
+        self.assertAlmostEqual(s['shoal'][0],3.5)
+        self.assertGreater(s['shoal'][1],.9)
+        for t in range(20000,32000,100):
+            s=v.update(t,4,None)
+        self.assertLess(s['shoal'][1],.05)
+        put('lure',0)
+        self.assertEqual(self.server['Viewpoint']().update(10100,2,[1.5,0,.1])['shoal'][1],0)
+
     def test_school_size(self):
         self.select('aquarium')
         def set_count(n):
             return self.server['ctl_command'](dict(cmd='aquarium.set',key='fish',value=n))['aquarium']['fish']
-        for n in (0,2,5,10,15):
+        for n in (0,2,5,10,15,25,35,50):
             self.assertEqual(set_count(n),n)
-        for n in (-1,16,True,'15'):
+        for n in (-1,16,51,True,'15'):
             with self.assertRaises(ValueError):
                 set_count(n)
         self.start()
-        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['fish'],15)
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['fish'],50)
         self.assertEqual(self.server['ctl_command'](dict(cmd='aquarium.reset'))['aquarium']['fish'],5)
 
     def test_water_settings(self):

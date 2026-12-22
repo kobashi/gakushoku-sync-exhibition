@@ -30,7 +30,7 @@
 </section>
 <section id="diagnostics" hidden>
 <style>
-#water-fish .grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+#water-fish .grid,#water-tropical .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 #diagnostics summary{cursor:pointer;color:#91ddec;font-weight:600;padding:5px 0}
 #diagnostics canvas{width:100%;display:block;background:#071729;border-radius:10px;margin-top:10px}
 #diagnostics .grid{margin-top:8px}
@@ -110,22 +110,32 @@
   <section id="waterControls" hidden>
     <h2>漂光　水槽の演出</h2>
     <div id="waterGroups"></div>
+    <label>液晶面の傾き　<select id="glassPanel"><option value="All">全台</option></select></label>
+    <input id="glassAngle" type="number" min="-15" max="25" step=".1" required style="width:5em"> °
+    <button id="applyGlass">傾きを適用</button>
+    <p>垂直が0°。画面上端が奥へ倒れる向きがプラスです。カメラの上下角は別に設定します。変更は視差なしでも有効です。</p>
     <p id="micStatus" class="note"></p>
     <button id="alarmTest">警戒反応を試す</button>
     <button id="waterWave">光の波を流す<small>左端から右端まで約12秒</small></button>
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.6</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.7</small>
 </main>
 <script>
+const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
 var waterFields = [
   ['sound','音への反応（各台のマイク）',[['オフ','off'],['標準','normal'],['高感度','sensitive']]],
   ['scene','水の色',[['深い青','blue'],['青緑','lagoon'],['夜の海','night']]],
   ['speed','遊泳速度',[['ゆっくり',.6],['標準',1],['速め',1.4]]],
   ['glow','クラゲの発光',[['控えめ',.65],['標準',1],['強め',1.4]]],
   ['density','クラゲの数（6面全体）',[['6匹',6],['12匹',12],['23匹',23]]],
-  ['fish','小魚',[['なし',0],['2匹',2],['5匹',5],['10匹',10],['15匹',15]]],
+  ['fish','小魚（6面全体）',counts],
+  ['tropical','熱帯魚・クマノミ（6面全体）',counts],
+  ['lure','観覧者の近くに集まる（視差あり）',[['オフ',0],['オン',1]]],
+  ['surface','水面の高さ（画面中心から上）',[['14 cm',140],['17.5 cm',175],['22.5 cm',225]]],
+  ['bottom','海底の位置（画面中心から下）',[['11.5 cm',115],['13.5 cm',135],['16 cm',160]]],
+  ['tank','水槽の奥行き',[['1.8 m',1800],['2.8 m',2800],['3.8 m',3800]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
   ['motion','視点の追従',[['撮影向け','film'],['従来','classic']]],
   ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['単眼で比較','single']]],
@@ -166,10 +176,25 @@ resetButton.onclick=function(){
   if(confirm('漂光の設定を初期値に戻しますか？ 表示中の展示とクリスマスの設定は変わりません。'))
     sendWater({cmd:'aquarium.reset'});
 };
+const glassPanel=document.getElementById('glassPanel'),glassAngle=document.getElementById('glassAngle');
+const glassBtn=document.getElementById('applyGlass');
+for(let n=1;n<=6;n++)glassPanel.add(new Option('台'+n,n));
+let savedTilt='';
+function glassSettings(w){
+  const all=Array.from({length:6},(_,i)=>w['tilt'+(i+1)]);
+  const key=glassPanel.value+':'+all.join();
+  if(key===savedTilt)return;
+  savedTilt=key;
+  glassAngle.placeholder='台別';
+  glassAngle.value=glassPanel.value==='All'?(new Set(all).size===1?all[0]:''):w['tilt'+glassPanel.value];
+}
+glassPanel.onchange=()=>glassSettings(state.aquarium);
+glassBtn.onclick=()=>{if(glassAngle.reportValidity())sendWater({cmd:'aquarium.set',key:'tilt'+glassPanel.value,value:+glassAngle.value})};
 function renderWater(){
   var settings=state.aquarium;
   waterPanel.hidden=state.content==='christmas'||!settings;
   if(waterPanel.hidden)return;
+  glassSettings(settings);glassBtn.disabled=savingContent;
   waterFields.forEach(function(field){
     var group=document.getElementById('water-'+field[0]);
     group.hidden=['gain','motion','detector','scan','fusion'].includes(field[0])&&state.content!=='aquarium-camera';

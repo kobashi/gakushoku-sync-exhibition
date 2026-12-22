@@ -45,3 +45,21 @@ for(const p of school(40,0)){
  for(const key of ['x','y','depth','r','angle','yaw','effort'])assert(Math.abs(p[key]-last[key])<1e-8,key);
  assert(Math.abs(Math.sin(p.phase)-Math.sin(last.phase))<1e-8);
 }
+water.fish=water.tropical=50;
+let free=0,pulled=0;
+for(let j=0;j<100;j++){
+ const t=1780000000+j*1.75,target=1+j%6*1.83;
+ const rest=school(t,Infinity),near=school(t,Infinity,[target,1]);
+ assert.equal(near.length,100);
+ assert.equal(near.filter(p=>p.i>=50).length,50);
+ assert.deepEqual(school(t,1.2,[target,1]),school(t,1.2));
+ for(let i=0;i<100;i++){
+   const p=near[i];
+   assert([p.x,p.y,p.r,p.depth,p.phase,p.effort,p.angle,p.yaw].every(Number.isFinite));
+   assert(p.depth>=0&&p.depth<=1);
+   free+=Math.abs(rest[i].x-target)<.9;
+   pulled+=Math.abs(p.x-target)<.9;
+ }
+}
+assert(pulled>free*1.2);
+console.log('100 fish, mean local counts',free/100,pulled/100);

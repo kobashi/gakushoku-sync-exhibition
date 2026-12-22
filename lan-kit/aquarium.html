@@ -27,7 +27,7 @@ const interaction=bench?'0':programme?(programme==='aquarium-camera'?'1':'0'):q.
 function bezelPixels(settings){
   const url=Math.min(160,Math.max(0,Number(q.get('bezel')??105)||0));
   if(programme && settings.bezel>=0)return settings.bezel;
-  return programme && url===80 ? 105 : url;
+  return programme && url===80 ? Math.max(0,((settings.spacing||528)/476-1)*960) : url;
 }
 const bezel=bezelPixels(water);
 // Local RMS and peak only. No audio output, recording or sample upload.
@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.6',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.7',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -282,30 +282,40 @@ const bg=program(`
 attribute vec3 a;uniform vec2 view;varying vec2 uv;
 void main(){uv=vec2(view.x+a.x*view.y,a.y);gl_Position=vec4(a.x*2.-1.,1.-2.*a.y,0.,1.);}`,`
 varying vec2 uv;
-uniform vec4 eye;uniform vec3 light;uniform float crest;
+uniform vec4 eye;uniform vec3 light;uniform float crest,level;uniform vec4 screen;
 ${waterShader}
 void main(){
- vec2 delta=vec2(eye.x-uv.x,eye.y-uv.y);
- vec3 base=waterAt(uv-eye.w*delta/(1.+abs(delta)*vec2(.38,.65)));
- // A horizontal surface above the opening. Only the distant patch
- // intersects sight lines through the top of the glass.
- if(uv.y<.36){
-   float h=.46+clamp((eye.y-.44)*eye.w,-.19,.19);
-   float range=.56+clamp((eye.z-.07)*eye.w,-.05,.085);
-   float edge=mix(-.245,h,range);
-   float z=(h+.245)/max(.14,h-uv.y);
-   float sx=uv.x-.28*eye.w*delta.x/(1.+.38*abs(delta.x));
-   vec2 p=vec2(sx*.46,z*.39);
-   vec2 swell=texture2D(n,p*.042+flow*.24).rg-.5;
-   vec2 q=p+vec2(.038,.048)*swell;
-   vec2 facet=texture2D(n,q*vec2(.16,.31)-flow*.41).gb-.5;
-   float sun=texture2D(n,q*.029-flow*.17).b;
-   float ripple=texture2D(n,q*vec2(.31,.73)+facet*.025+flow*.52).r;
-   float gleam=1.-smoothstep(.015,.14,abs(facet.y+.52*swell.x+.27*(ripple-.5)));
-   float veil=smoothstep(-.076,.025,edge-uv.y+.012*swell.x);
-   vec3 reflection=vec3(.012,.24,.34)+vec3(.19,.58,.57)*smoothstep(-.24,.34,facet.x+.7*swell.y+.33*ripple)
-                  +vec3(.78,.85,.82)*gleam*sun*(.34+.8*ripple);
-   base=mix(base,reflection,(.36+.48*sun)*veil);
+ // Intersect a ray from the observer through this pixel with the horizontal
+ // surface, floor and back wall. Use the same world X on neighbouring panels.
+ float dy=(uv.y-.5)*screen.y;
+ float glassZ=-dy*screen.x;
+ vec2 glass=vec2(uv.x,.5+dy);
+ vec2 ray=(glass-eye.xy)/max(.08,eye.z+glassZ);
+ vec2 back=glass+ray*(screen.z-glassZ);
+ vec3 base=waterAt(vec2(back.x*.42,uv.y));
+ if(ray.y<-.0005 && glass.y>level){
+   float z=glassZ+(level-glass.y)/ray.y;
+   if(z<screen.z){
+     float sx=glass.x+ray.x*(z-glassZ);
+     vec2 p=vec2(sx*.28,z*.133);
+     vec2 swell=texture2D(n,p*.042+flow*.24).rg-.5;
+     vec2 q=p+vec2(.038,.048)*swell;
+     vec2 facet=texture2D(n,q*vec2(.16,.31)-flow*.41).gb-.5;
+     float sun=texture2D(n,q*.029-flow*.17).b;
+     float ripple=texture2D(n,q*vec2(.37,.58)+facet*.025+flow*.52).r;
+     float gleam=1.-smoothstep(.015,.14,abs(facet.y+.52*swell.x+.27*(ripple-.5)));
+     float veil=1.-smoothstep(.56,1.,z/screen.z);
+     vec3 reflection=vec3(.012,.24,.34)+vec3(.19,.58,.57)*smoothstep(-.24,.34,facet.x+.7*swell.y+.33*ripple)
+                     +vec3(.78,.85,.82)*gleam*sun*(.34+.8*ripple);
+     base=mix(base,reflection,(.36+.48*sun)*veil);
+   }
+ }else if(ray.y>.0005){
+   float z=glassZ+(.5+screen.w-glass.y)/ray.y;
+   if(z<screen.z){
+     vec2 uvFloor=vec2(glass.x+ray.x*(z-glassZ),z);
+     float grain=texture2D(n,uvFloor*.15).g;
+     base=mix(base,vec3(.12,.25,.24)*(.68+.45*grain),1.-smoothstep(0.,screen.z,z));
+   }
  }
  float beam=max(0.,1.-abs(uv.x-crest+.22*uv.y)*.87);
  gl_FragColor=vec4(base*light+vec3(.02,.18,.22)*beam*beam*(1.-.73*uv.y),1.);
@@ -426,9 +436,25 @@ const fish=texture(512,256,c=>{
  oval(c,430,101,22,49,'#b6eff8');oval(c,432,101,17,37,'#031d32');oval(c,438,88,6,12,'white');
 });
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+// Clownfish: irregular pale bars with charcoal margins and a rounded tail.
+const clown=texture(512,256,c=>{
+ const g=c.createLinearGradient(0,0,0,256);
+ ['#68230e','#e65404','#ff9d15','#ff6710','#ffa437','#ffd384'].forEach((s,i)=>g.addColorStop(i/5,s));
+ c.fillStyle=g;c.fillRect(0,0,512,256);
+ for(const [path,w] of [['M62 -5 Q103 116 60 261',32],['M215 -5 C289 48 211 89 182 103 C239 150 252 150 203 260',51],['M372 -8 Q324 133 376 264',38]]){
+   stroke(c,path,'#241d22',w+16);
+   stroke(c,path,'#fff6e7',w);
+ }
+ for(let j=0;j<16;j++)for(let i=0;i<27;i++)
+   oval(c,12+i*14+(j%2)*7,9+j*15,5,6,'#fff6d21c');
+ stroke(c,'M486 145 Q505 149 513 141','#652211',5);
+ oval(c,431,96,21,35,'#ffc249');oval(c,431,96,17,28,'#100f16');oval(c,437,87,5,8,'white');
+});
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+const distantFish=mesh(12,8,6);
 const fishGrid=mesh(24,14,6);
 const swimmer=program(body+`
-uniform float face,effort,yaw,finPhase;
+uniform float face,effort,yaw,finPhase;uniform mediump float tropical;
 varying vec2 uv;
 varying float fin,shine;
 float bend(float s){
@@ -449,7 +475,7 @@ void main(){
  }else if(part<1.5){
    // Forked vertical caudal fin. Both lobes follow the same horizontal beat.
    float tip=abs(ray);
-   x=-.54-u*(.245+.22*tip*tip);
+   x=-.54-u*mix(.245+.22*tip*tip,.39-.16*tip*tip,tropical);
    y=ray*(.032+.218*u*(1.42-.42*u));
  }else if(part<3.5){
    float side=part<2.5?-1.:1.;
@@ -484,6 +510,8 @@ void main(){
    spine+=(x+.56)*vec2(cos(b),sin(b));
  }
  spine+=z*vec2(-sin(b),cos(b));
+ y*=1.+.47*tropical;
+ spine.x*=1.-.11*tropical;
  float c=sqrt(max(0.,1.-yaw*yaw));
  float facing=c*cos(b)-yaw*sin(b);
  shine*=.75+.25*abs(facing);
@@ -491,7 +519,7 @@ void main(){
  gl_Position.z=-.75*(yaw*spine.x+c*spine.y);
 }`,`
 uniform sampler2D tex;
-uniform float depthFade,haze;
+uniform float depthFade,haze;uniform mediump float tropical;
 varying vec2 uv;
 varying float fin,shine;
 void main(){
@@ -501,8 +529,12 @@ void main(){
    float edge=smoothstep(.9,1.,uv.x);
    skin=vec4(mix(vec3(.16,.54,.68),vec3(.83,1.,1.),.22+.51*rib+.23*edge),
              .62+.21*rib+.12*edge);
+   if(tropical>.5){
+     float rim=fin<1.5?max(uv.x,abs(2.*uv.y-1.)):uv.x;
+     skin=vec4(mix(vec3(1.,.34+.22*rib,.04),vec3(.08,.055,.04),smoothstep(.71,.86,rim)),.86);
+   }
  }
- vec3 absorption=exp(-haze*vec3(2.8,1.15,.56));
+ vec3 absorption=exp(-haze*mix(vec3(2.8,1.15,.56),vec3(1.52,.92,.52),tropical));
  gl_FragColor=skin*vec4(shine*absorption,1.-.51*haze);
 }`);
 // Ventral view through glass. The shell lies behind the mantle and the muscular foot.
@@ -579,15 +611,24 @@ void main(){
  c.rgb*=1.+contact*(.13*ripple+.055*sin(uv.y*131.));
  gl_FragColor=c*vec4(.73,.92,1.,.94);
 }`);
-const dust=program(`
+const windowGL=`
+uniform vec4 screen;
+vec2 throughGlass(vec2 p,float depth,vec4 eye){
+ float d=.10*screen.z*depth;
+ p=vec2(eye.w,.5)+(p-vec2(eye.w,.5))*(1.+d*.133875);
+ float k=(eye.z-(eye.y-.5)*screen.x)/max(.08,eye.z+d+(p.y-eye.y)*screen.x);
+ vec2 hit=eye.xy+(p-eye.xy)*k;
+ return vec2(hit.x,.5+(hit.y-.5)/screen.y);
+}
+`;
+const dust=program(windowGL+`
 attribute vec3 a;uniform float span,scale;uniform vec2 view,move;uniform vec4 eye;
 varying float light;
 void main(){
  float z=a.z*a.z;
  vec2 xy=fract(a.xy+move*(.25+1.48*z));
  vec2 pos=vec2(xy.x*span,1.-xy.y);
- vec2 delta=eye.xy-pos;
- pos+=eye.w*(1.-z)*delta/(1.+abs(delta)*vec2(.38,.65));
+ pos=throughGlass(pos,1.-z,eye);
  gl_Position=vec4((pos.x-view.x)*2./view.y-1.,1.-pos.y*2.,0.,1.);
  gl_PointSize=max(1.,scale*(1.+z*z*5.));
  light=.045+.16*z;
@@ -633,17 +674,22 @@ function jellyPose(i,t){
 // panels that miss frames. Each route has up to three independent swimmers.
 const routes=[0,1,2,0,1,3,4,2,3,4,0,1,2,3,4];
 const slots =[0,0,0,1,1,0,0,1,1,1,2,2,2,2,2];
+for(let i=15;i<100;i++){
+ const local=i<50?i:i-50;
+ routes[i]=(i<50?0:17)+Math.floor(local/3);
+ slots[i]=local%3;
+}
 function escapePose(i,age,runs){
  const g=routes[i],slot=slots[i];
  const elapsed=Math.max(0,age-.025*((7*i)%6));
  // All members eventually travel the same extra distance. Stagger their
  // acceleration so they can regroup without rewinding along the route.
- const u=Math.min(1,elapsed/(2.1+slot*.74+.08*g));
+ const u=Math.min(1,elapsed/(2.1+slot*.74+.08*(g%5)));
  const v=1-u,progress=1-v**5*(1+5*u);
  const a=Math.min(1,elapsed/.94),b=Math.min(1,Math.max(0,(elapsed-1.4)/6.4));
  const fan=a*a*(3-2*a)*(1-b*b*(3-2*b));
  const slope=6*a*(1-a)/.94*(1-b*b*(3-2*b))-a*a*(3-2*a)*6*b*(1-b)/6.4;
- return {extra:(runs+progress)*(.92+.055*g),beat:3*TAU*progress,
+ return {extra:(runs+progress)*(.92+.055*(g%5)),beat:3*TAU*progress,
          effort:Math.min(1,12*u*v**4),fan,slope};
 }
 function warningGlow(age,i){
@@ -654,19 +700,19 @@ function warningGlow(age,i){
 }
 function fishPose(i,t,age=Infinity){
  const burst=escapePose(i,age,water.runs||0);
- const g=routes[i],slot=slots[i],dir=g%2?-1:1,period=81+g*7,cycle=4.7+.38*g;
+ const g=routes[i],slot=slots[i],dir=g%2?-1:1,period=81+g%5*7+(i>=50?19:0)+Math.floor(g/5)*1.7,cycle=4.7+.38*(g%5);
  const u=TAU*mod(t/cycle+g*.37,1)-1.1;
  const surge=1.5*sin(u)+.3*sin(2*u)+sin(3*u)/30;
  const travel=mod(t,period)+.42*cycle/TAU*surge;
  // Slowly open the formation, with a different phase for each route.
- const tide=t*(.118+.009*g)+g*2.4;
+ const tide=t*(.118+.009*(g%5))+g*2.4;
  const loose=.5+.5*sin(tide);
  const lane=slot===0?0:slot===1?-1:1;
  const lag=slot*(.19+.31*loose)+.042*sin(t*.33+i*4);
  const x=mod(.69+g*4.79+dir*(travel/period*(span+.4)+burst.extra-lag),span+.4)-.2;
  const effort=Math.max(burst.effort,(.5+.5*cos(u+.48+.32*slot))**3);
  const phase=mod(7.6*t+i+burst.beat+4.55*cycle/TAU*surge,TAU);
- const dive=(.24-.017*g)*t+g*3.1-1.6+lane*(.22+loose*.85);
+ const dive=(.24-.017*(g%5))*t+g*3.1-1.6+lane*(.22+loose*.85);
  const side=g%2?-1:1;
  const lift=side*(lane||.39);
  const away=slot===0?-1:slot===1?.6:1;
@@ -678,14 +724,24 @@ function fishPose(i,t,age=Infinity){
  return {i,x,y,dir,phase,angle,effort,depth,yaw,lift,away,burst,
          dx:0,dy:0,dz:0,turn:0};
 }
-function school(t,age){
+function school(t,age,lure){
  const fish=[];
  for(let i=0;i<water.fish;i++)fish.push(fishPose(i,t,age));
- // One symmetric neighbour pass, at most 105 pairs for the entire wall.
+ for(let i=0;i<(water.tropical||0);i++)fish.push(fishPose(50+i,t,age));
+ // Smooth compression toward the tracked viewer, not a teleport to a panel.
+ // Leave some independent swimmers. An alarm temporarily releases the school.
+ if(lure&&lure[1]>0)for(const p of fish){
+   const dx=lure[0]-p.x, edge=Math.min(1,Math.max(0,Math.min(p.x,span-p.x)));
+   const pull=(.58+.21*sin(routes[p.i]*3.42))*lure[1]*(1-p.burst.fan)*edge;
+   p.x+=pull*dx*Math.exp(-dx*dx/12);
+   p.y+=(.49-p.y)*pull*.32;
+ }
+ // Broad phase: after sorting, only inspect neighbours inside the X radius.
+ fish.sort((a,b)=>a.x-b.x);
  // Evaluate against unmodified positions so iteration order cannot steer a fish.
- for(let i=0;i<fish.length;i++)for(let j=0;j<i;j++){
+ for(let i=0;i<fish.length;i++)for(let j=i-1;j>=0;j--){
    const a=fish[i],b=fish[j],dx=b.x-a.x;
-   if(Math.abs(dx)>.94)continue;
+   if(dx<-.94)break;
    const dy=b.y-a.y,dz=b.depth-a.depth;
    const d2=dx*dx+3*dy*dy+.7*dz*dz;
    if(d2>.88)continue;
@@ -703,7 +759,7 @@ function school(t,age){
  for(const p of fish){
    const {i,burst,lift,away}=p;
    p.x=mod(p.x+.2+.09*Math.tanh(p.dx/.09),span+.4)-.2;
-   const z=p.depth+.08*Math.tanh(p.dz/.08);
+   const z=Math.min(.99,Math.max(.01,p.depth+.08*Math.tanh(p.dz/.08)));
    p.depth=z+burst.fan*.45*((away>0?1:0)-z)*Math.abs(away);
    const scale=1/(1+2.25*p.depth);
    p.r=(.113+.012*(i%5))*scale;
@@ -711,39 +767,53 @@ function school(t,age){
    p.yaw=Math.max(-.92,Math.min(.92,p.yaw-.32*away*burst.slope));
    p.angle=p.dir*(p.angle+.12*Math.tanh(p.turn/.12)+.31*lift*burst.slope);
  }
- return fish;
+ return fish.sort((a,b)=>a.i-b.i);
 }
-function inhabitants(t,age){
+function inhabitants(t,age,lure){
  const list=[];
  // Preserve the hero and distribute remaining animals over all panels.
  for(let i=0;i<23;i++)if(i===22||(i*7)%22<water.density-1)list.push({i,...jellyPose(i,t)});
- list.push(...school(t,age));
+ list.push(...school(t,age,lure));
  return list.sort((a,b)=>b.depth-a.depth);
 }
-// One continuous glass plane. The snails stay fixed while distant objects
-// move towards the viewer's projected location. Limit displacement at the ends.
-function parallaxPose(p,eye){
- const dx=eye[0]-p.x,dy=eye[1]-p.y;
- const border=Math.max(0,Math.min(1,1+Math.min(p.x,span-p.x)/0.17));
- const amount=eye[3]*(.09+.91*p.depth)*border;
- p.x+=amount*dx/(1+.38*Math.abs(dx));
- p.y+=amount*dy/(1+.65*Math.abs(dy));
- p.r*=1+amount*(.17-eye[2])*2.2;
- return p;
+// World units are one LCD height. +Y points down, +depth behind the glass.
+// The glass plane is depth=-(Y-.5)*tan(tilt), so its centre never moves.
+const glassH=.476*9/16;
+function projectGlass(x,y,d,eye,screen){
+ const k=(eye[2]-(eye[1]-.5)*screen[0])/Math.max(.08,eye[2]+d+(y-eye[1])*screen[0]);
+ return [eye[0]+(x-eye[0])*k,.5+(eye[1]-.5+(y-eye[1])*k)/screen[1],k];
+}
+function glassGeometry(id){
+ const angle=(water['tilt'+id]||0)*Math.PI/180;
+ return [Math.tan(angle),cos(angle),(water.tank||2800)*.001/glassH,(water.bottom||135)*.001/glassH];
+}
+function observer(head){
+ const z=Math.max(.38,Math.min(5,.138564/Math.max(.001,head[2])));
+ const pitch=(water.spacing||528)*.001/glassH;
+ const gain=head[3]*(water.gain||1);
+ return [span*.5+(head[0]-3)*pitch*gain,
+         .5+(-.155/glassH+head[1]*pitch)*gain,
+         (2+(z-2)*head[3])/glassH,span*.5];
+}
+// Keep the authored composition at the reference distance of 2 m.
+// The reef and animals occupy the near 10% of the water column.
+function parallaxPose(p,eye,screen){
+ const edge=Math.min(1,Math.max(0,Math.min(p.x,span-p.x)/.75));
+ const d=.10*screen[2]*p.depth*edge*edge*(3-2*edge);
+ const ref=1+d*glassH/2;
+ const [x,y,k]=projectGlass(eye[3]+(p.x-eye[3])*ref,.5+(p.y-.5)*ref,d,eye,screen);
+ p.x=x;p.y=y;p.r*=k*ref;
 }
 // Three depth bands, interleaved with the swimmers. Coordinates are shared
 // across the whole wall, including hidden bezel gaps. Meshes are static.
-const reefShader=program(`
+const reefShader=program(windowGL+`
 attribute vec3 a,pigment;
 uniform vec2 view;
 uniform vec4 eye;
 varying vec3 color,world;
 void main(){
- vec2 d=eye.xy-a.xy;
  float z=clamp(a.z,0.,1.);
- float k=eye.w*z;
- vec2 pos=a.xy+k*d/(1.+vec2(.41,.75)*abs(d));
- pos.y=mix(pos.y,a.y,smoothstep(.68,1.02,a.y));
+ vec2 pos=throughGlass(a.xy+vec2(0.,screen.w-.5042),z,eye);
  gl_Position=vec4((pos.x-view.x)*2./view.y-1.,1.-pos.y*2.,z*1.8-.9,1.);
  color=pigment;world=a;
 }`,`
@@ -767,10 +837,6 @@ function buildReef(layer){
  let key=977+layer*83;
  function rnd(){key=(Math.imul(key,1664525)+1013904223)>>>0;return key/4294967296}
  function tri(a,b,c,paint){
-   // Maximum horizontal shift is gain * face factor * z / .41.
-   const margin=1.06*Math.max(0,a[2],b[2],c[2]);
-   if(!overview&&(Math.max(a[0],b[0],c[0])<left-margin||
-                  Math.min(a[0],b[0],c[0])>left+width+margin))return;
    const x=b[0]-a[0],y=b[1]-a[1],z=b[2]-a[2];
    const u=c[0]-a[0],v=c[1]-a[1],w=c[2]-a[2];
    const nx=y*w-z*v,ny=z*u-x*w,nz=x*v-y*u;
@@ -931,7 +997,7 @@ function buildReef(layer){
  if(layer===2)terrain(floorY,.075,.059,[.28,.39,.36]);
  for(let i=1;i<=5;i++){
    const x=join(i);
-   if(!overview&&Math.abs(x-left-width*.5)>width*.5+1.8)continue;
+
    key=16127+i*3049;
    if(layer===1){
      // The crest runs through the gap, with outcrops on both visible sides.
@@ -957,7 +1023,7 @@ function buildReef(layer){
  }
  // Neighbouring panels also need offscreen geometry when the viewer leans.
  if(layer!==0)for(let i=-1;i<=6;i++){
-   if(!overview&&Math.abs(i-panel+1)>1)continue;
+
    key=(layer+1)*27941+(i+2)*3713;
    const origin=i*step;
    if(layer===1){
@@ -1006,25 +1072,60 @@ function buildReef(layer){
  }
  const buffer=gl.createBuffer();
  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
- gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);
- return {depth,buffer,count:verts.length/6};
+ // Batch in small contiguous groups. A fixed crop in panel coordinates
+ // loses neighbouring rocks when the viewer is close or a panel is tilted.
+ const data=new Float32Array(verts), batches=[];
+ for(let k=0;k<data.length;k+=6*1152){
+   const end=Math.min(data.length,k+6*1152);
+   let lo=Infinity,hi=-Infinity,minY=Infinity,maxY=-Infinity,near=1,far=0;
+   for(let j=k;j<end;j+=6){
+     lo=Math.min(lo,data[j]);hi=Math.max(hi,data[j]);
+     minY=Math.min(minY,data[j+1]);maxY=Math.max(maxY,data[j+1]);
+     near=Math.min(near,data[j+2]);far=Math.max(far,data[j+2]);
+   }
+   batches.push({lo,hi,minY,maxY,near:Math.max(0,near),far:Math.min(1,far),start:k/6,count:(end-k)/6});
+ }
+ gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+ return {depth,buffer,batches,count:verts.length/6};
+}
+// A point in a box projects inside the extrema of its eight corners.
+function reefVisible(b,view,eye,screen){
+ let lo=Infinity,hi=-Infinity;
+ const num=eye[2]-(eye[1]-.5)*screen[0];
+ for(let j=0;j<4;j++){
+   const d=.10*screen[2]*(j&1?b.near:b.far),ref=1+d*.133875;
+   const y=((j&2?b.minY:b.maxY)+screen[3]-.5042-.5)*ref;
+   const scale=num/Math.max(.08,num+d+y*screen[0]);
+   const origin=eye[0]+(eye[3]*(1-ref)-eye[0])*scale;
+   lo=Math.min(lo,origin+b.lo*ref*scale);
+   hi=Math.max(hi,origin+b.hi*ref*scale);
+ }
+ return hi>=view[0]-.002&&lo<=view[0]+view[1]+.002;
 }
 const reefs=[0,1,2].map(buildReef);
-function drawReef(layer,view,eye,light,flow){
+function drawReef(layer,view,eye,light,flow,screen){
  gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);
- gl.clear(gl.DEPTH_BUFFER_BIT);
- reefShader('view',view,'eye',eye,'light',light,'flow',flow);
+ reefShader('screen',screen,'view',view,'eye',eye,'light',light,'flow',flow);
  gl.bindBuffer(gl.ARRAY_BUFFER,layer.buffer);
  gl.enableVertexAttribArray(1);
  gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
  gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
- gl.drawArrays(gl.TRIANGLES,0,layer.count);
+ let first=-1,count=0;
+ for(const b of layer.batches){
+   if(overview||reefVisible(b,view,eye,screen)){
+     if(first<0)first=b.start;
+     count+=b.count;
+   }else if(count){
+     gl.drawArrays(gl.TRIANGLES,first,count);first=-1;count=0;
+   }
+ }
+ if(count)gl.drawArrays(gl.TRIANGLES,first,count);
+ gl.clear(gl.DEPTH_BUFFER_BIT);
  gl.disableVertexAttribArray(1);gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);
 }
 
 function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
- const eye=[head[0]*step-(step-1920/1080)/2,.44+head[1]*step,head[2],
-            head[3]*water.gain*Math.min(.32,.15+.57*head[2])];
+ const eye=observer(head),screen=glassGeometry(panel);
  // Wrap only periodic arguments before passing time to GLSL.
  const light=palettes[water.scene];
  const elapsed=seconds-water.waveAt/1000;
@@ -1035,29 +1136,38 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  gl.activeTexture(gl.TEXTURE1);noise();
  gl.activeTexture(gl.TEXTURE2);organs();
  gl.activeTexture(gl.TEXTURE0);
- bg('light',light,'crest',crest,'view',view,'flow',flow,'eye',eye);quad();
+ bg('level',.5-(water.surface||175)*.001/glassH,'screen',screen,'light',light,'crest',crest,'view',view,'flow',flow,'eye',eye);quad();
  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
- dust('view',view,'eye',eye,'span',span,'scale',canvas.height/810,'move',[.027*sin(slow*8),.19*cos(slow*11)]);
+ dust('screen',screen,'view',view,'eye',eye,'span',span,'scale',canvas.height/810,'move',[.027*sin(slow*8),.19*cos(slow*11)]);
  gl.bindBuffer(gl.ARRAY_BUFFER,dots);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
  gl.drawArrays(gl.POINTS,0,low?900:1800);
  const visible=(x,r)=>x+r>=left&&x-r<=left+width;
  const age=water.alarmAt?seconds-water.alarmAt/1000:Infinity;
- const creatures=inhabitants(t,age);
+ const lure=head[5]>0?[(head[4]-3)*step+span*.5,head[5]]:null;
+ const creatures=inhabitants(t,age,lure);
+ // Back-to-front fish use disjoint depth bands. Only reefs clear depth again.
+ let band=0;
+ gl.clear(gl.DEPTH_BUFFER_BIT);
  let layer=0;
  for(const pose of creatures){
    while(layer<reefs.length && reefs[layer].depth>=pose.depth)
-     drawReef(reefs[layer++],view,eye,light,flow);
-   parallaxPose(pose,eye);
+     drawReef(reefs[layer++],view,eye,light,flow,screen);
+   parallaxPose(pose,eye,screen);
    const {i,x,y,r,phase,angle,jet,depth,turn,drift,pitch,yaw,dir,effort}=pose;
    const focus=Math.min(1,Math.abs(depth-.17)*1.36+Math.max(0,.10-depth)*3);
    if(yaw!==undefined){
      if(!visible(x,1.2*r))continue;
      gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
-     fish();
-     gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
-     swimmer('view',view,'center',[x,y],'radius',r,'rot',[cos(angle),sin(angle)],
+     const tropical=i>=50;
+     (tropical?clown:fish)();
+     gl.enable(gl.DEPTH_TEST);
+     const farZ=1-band++/101;
+     gl.depthRange(farZ-.009,farZ);
+     swimmer('tropical',+tropical,'view',view,'center',[x,y],'radius',r,'rot',[cos(angle),sin(angle)],
             'phase',phase,'finPhase',mod(5.1*t+i*2,TAU),'face',dir,'yaw',yaw,'effort',effort,
-            'depthFade',focus,'haze',depth);fishGrid();
+            'depthFade',focus,'haze',depth);
+     (low||r*canvas.height<68?distantFish:fishGrid)();
+     gl.depthRange(0,1);
      gl.disable(gl.DEPTH_TEST);
      continue;
    }
@@ -1076,7 +1186,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
    dome(...args,...motion,'light',light,'flow',flow,'detail',far||(low&&!hero)?0:1,'depthFade',focus,'haze',depth);bell();
  }
- while(layer<reefs.length)drawReef(reefs[layer++],view,eye,light,flow);
+ while(layer<reefs.length)drawReef(reefs[layer++],view,eye,light,flow,screen);
  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
  if(!water.snails)return;
  snail();
@@ -1139,7 +1249,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=7';
+ tracker.src='head/view.js?v=8';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
  scanner.src='head/zoom.js?v=2';
@@ -1222,8 +1332,10 @@ function drawChart(c,ms){
  ctx.fillText('台 '+panel+'    ／    '+(c.panel===panel?'測定カメラ':'視差確認')+'    ・    '+(c.point?'マーカー検出中':'台 '+c.panel+' のマーカー待ち'),960,78);
  const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
  for(const [d,anchor,tint,label] of [[.65,-.122,'#64d4ff','奥  65 cm'],[0,0,'#f3f7fa','ガラス面'],[-.075,.122,'#ffbf74','手前  7.5 cm']]){
-   const k=z/(Math.max(.32,z)+d),r=clamp(.026*unit*k,48,152);
-   const px=960+unit*(anchor*k+ex*(1-k)),py=540-unit*ey*(1-k);
+   const [gx,gy,k]=projectGlass(anchor/glassH,.5,d/glassH,
+     [ex/glassH,.5-ey/glassH,Math.max(.32,z)/glassH],glassGeometry(panel));
+   const r=clamp(.026*unit*k,48,152);
+   const px=960+1080*gx,py=1080*gy;
    const cx=clamp(px,42+r,1878-r),cy=clamp(py,140+r,915-r);
    ctx.save();ctx.translate(cx,cy);ctx.strokeStyle=ctx.fillStyle=tint;
    for(const a of [1,.66,.28]){

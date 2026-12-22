@@ -1,43 +1,49 @@
-// Run with node tests/reef-seams.js. Compare each panel's static WebGL upload
-// with a crop of the unculled panorama, including vertex colors and order.
+// The six screens share a mesh. Compare every rejected batch against a
+// brute-force vertex projection, including extreme observer positions.
 const assert=require('node:assert/strict');
 const html=require('node:fs').readFileSync(__dirname+'/../lan-kit/aquarium.html','utf8');
 const source=html.slice(html.indexOf('function buildReef('),html.indexOf('const reefs='));
-const build=new Function('gl','step','span','left','width','panel','low',
-  'const overview=!panel,TAU=Math.PI*2,sin=Math.sin,cos=Math.cos;'+source+';return buildReef;');
+const build=new Function('gl','step','span','low',
+  'const TAU=Math.PI*2,sin=Math.sin,cos=Math.cos;'+source+';return {buildReef,reefVisible};');
+const projection=html.slice(html.indexOf('const glassH='),html.indexOf('// Three depth bands'));
+const {projectGlass}=new Function(projection+';return {projectGlass};')();
 const w=1920/1080;
-function geometry(panel,step,low,layer){
-  let vertices;
-  const gl={createBuffer(){},bindBuffer(){},bufferData(_,v){vertices=v}};
-  build(gl,step,5*step+w,(panel-1)*step,w,panel,low)(layer);
-  assert(vertices.every(Number.isFinite));
-  return vertices;
-}
-// Project all vertices onto the same wall using the reef shader's X transform.
-function crop(mesh,left,eye,strength){
-  const out=new Float32Array(mesh.length);
-  let count=0;
-  function project(j){
-    const x=mesh[j],dx=eye-x;
-    return x+strength*Math.min(1,Math.max(0,mesh[j+2]))*dx/(1+.41*Math.abs(dx));
-  }
-  for(let i=0;i<mesh.length;i+=18){
-    const x=project(i),y=project(i+6),z=project(i+12);
-    if(Math.max(x,y,z)<left||Math.min(x,y,z)>left+w)continue;
-    out.set(mesh.subarray(i,i+18),count);count+=18;
-  }
-  return Buffer.from(out.buffer,0,count*4);
+for(const angle of [-15,0,8,25]){
+ const a=angle*Math.PI/180,screen=[Math.tan(a),Math.cos(a)];
+ const eye=[1.25,-.1,5];
+ // A point physically on the glass stays at its own pixel.
+ for(const y of [-.5,0,.5]){
+   const [px,py]=projectGlass(.6,.5+y*Math.cos(a),-y*Math.sin(a),eye,screen);
+   assert(Math.abs(px-.6)<1e-10&&Math.abs(py-.5-y)<1e-10);
+ }
+ for(const d of [-.3,0,2.4]){
+   const [x,y]=projectGlass(0,.5,d,eye,screen);
+   const hitDepth=-(y-.5)*Math.sin(a);
+   assert(Math.abs(x-eye[0]*(d-hitDepth)/(eye[2]+d))<1e-10);
+   assert(d===0?x===0:Math.sign(d)===Math.sign(x));
+ }
 }
 for(const low of [false,true])for(const bezel of [0,105,160]){
-  const step=w+2*bezel/1080;
+  const step=w+2*bezel/1080,span=5*step+w;
+  let vertices;
+  const gl={createBuffer(){},bindBuffer(){},bufferData(_,v){vertices=v}};
+  const {buildReef,reefVisible}=build(gl,step,span,low);
   for(let layer=0;layer<3;layer++){
-    const full=geometry(0,step,low,layer);
-    for(let panel=1;panel<=6;panel++){
-      const local=geometry(panel,step,low,layer),left=(panel-1)*step;
-      for(const [eye,strength] of [[0,0],[-2*step,.432],[left+w/2,.25],[8*step,.432]]){
-        const expected=crop(full,left,eye,strength);
-        assert(expected.length>0 && expected.equals(crop(local,left,eye,strength)),
-          JSON.stringify({low,bezel,layer,panel,eye}));
+    const {batches,count}=buildReef(layer);
+    assert.equal(count,vertices.length/6);
+    assert(vertices.every(Number.isFinite));
+    for(const [x,y,z,tilt] of [[span/2,.5,7.47,0],[-1,-.6,3,25],[span+2,1,6,-15]]){
+      const eye=[x,y,z,span/2],screen=[Math.tan(tilt*Math.PI/180),Math.cos(tilt*Math.PI/180),14.2,.6];
+      const views=Array.from({length:6},(_,i)=>[i*step,w]);
+      for(const b of batches){
+        let lo=Infinity,hi=-Infinity;
+        for(let j=b.start*6;j<(b.start+b.count)*6;j+=6){
+          const d=.1*screen[2]*Math.min(1,Math.max(0,vertices[j+2])),ref=1+d*.133875;
+          const px=projectGlass(eye[3]+(vertices[j]-eye[3])*ref,
+            .5+(vertices[j+1]+screen[3]-.5042-.5)*ref,d,eye,screen)[0];
+          lo=Math.min(lo,px);hi=Math.max(hi,px);
+        }
+        for(const v of views)if(hi>=v[0]&&lo<=v[0]+w)assert(reefVisible(b,v,eye,screen));
       }
     }
   }

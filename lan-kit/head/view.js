@@ -108,7 +108,7 @@
     if(!lock||performance.now()-observed>260)return null;
     const [x,y,s]=lock;
     // Convert face widths to pitches using the actual hidden screen gap.
-    const ratio=.16/(.476*step/(1920/1080));
+    const ratio=.16/((water.spacing||528)*.001);
     const clamp=(v,max)=>Math.max(-max,Math.min(max,v));
     // Rotate the camera ray back to the horizontal reference (image Y is down).
     const pitch=(water['pitch'+panel]||0)*Math.PI/180;
@@ -122,7 +122,7 @@
 
     const height=(dy*Math.cos(pitch)-focal*Math.sin(pitch))*ratio/s-mount/(water.spacing||528);
     // Avoid flattening vertical movement above one panel pitch.
-    const vertical=Math.abs(height)<=.5?height:Math.sign(height)*(.5+.5*Math.tanh(2*Math.abs(height)-1));
+    const vertical=clamp(height,2);
     return [clamp(lateral*ratio/s,2),vertical,
             Math.min(1,Math.max(.04,s*calibration*.8660254/Math.max(.2,depth)))].map(v=>+v.toFixed(4));
   }
@@ -218,13 +218,14 @@
         body:JSON.stringify({panel,face,box,...cardData,...(box&&multi&&measured?
           {stamp:measured,aspect:+(video.videoWidth/video.videoHeight).toFixed(5)}:{})}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
-      const {now,eye,hint,calibration:mode}=await res.json();
+      const {now,eye,hint,shoal,calibration:mode}=await res.json();
       window.markerChart=mode?{...mode,received:performance.now()}:null;
       if(auto&&multi&&hint&&video.videoWidth&&performance.now()-begin<220){
         const [u,v,size]=hint,aspect=video.videoWidth/video.videoHeight;
         scan.guide(performance.now(),[sign<0?1-u:u,.5+v*aspect,size,1.3*size*aspect]);
       }else scan.guideAt=undefined;
       if(!Array.isArray(eye)||eye.length!==4||!eye.every(Number.isFinite))throw Error('eye');
+      eye.push(...(shoal||[3,0]));
       buffer.push({now,eye,received:performance.now()});
       if(buffer.length>5)buffer.shift();
       link=true;
@@ -232,7 +233,7 @@
     setTimeout(poll,Math.max(10,100-(performance.now()-begin)));
   }
   // Reconstruct the same slightly delayed server trajectory on each panel.
-  let lastMs=performance.now(),eye=[3,0,0,0];
+  let lastMs=performance.now(),eye=[3,0,0,0,3,0];
   window.aquariumEye=()=>{
     const ms=performance.now(),dt=Math.min(80,ms-lastMs);lastMs=ms;
     const end=buffer.at(-1);
@@ -245,8 +246,8 @@
       a=sample;
     }
     const u=Math.max(0,Math.min(1,(target-a.now)/Math.max(1,b.now-a.now)));
-    for(let i=0;i<4;i++){
-      const v=age>450&&i===3?0:a.eye[i]+u*(b.eye[i]-a.eye[i]);
+    for(let i=0;i<6;i++){
+      const v=age>450&&(i===3||i===5)?0:a.eye[i]+u*(b.eye[i]-a.eye[i]);
       const blend=dt/(dt+(age>450?420:42));
       eye[i]+=(v-eye[i])*(i<3&&eye[3]<.01?1:blend);
     }

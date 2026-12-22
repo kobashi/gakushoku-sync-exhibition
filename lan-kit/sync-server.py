@@ -663,7 +663,12 @@ WATER_OPTIONS = {
     "speed": (1, .6, 1.4),
     "glow": (1, .65, 1.4),
     "density": (23, 12, 6),
-    "fish": (5, 2, 0, 10, 15),
+    "fish": (5, 2, 0, 10, 15, 25, 35, 50),
+    "tropical": (0, 2, 5, 10, 15, 25, 35, 50),
+    "lure": (1, 0),
+    "surface": (175, 140, 225),
+    "bottom": (135, 115, 160),
+    "tank": (2800, 1800, 3800),
     "sound": ("off", "normal", "sensitive"),
     "snails": (3, 0),
     "gain": (1, .5, 1.35),
@@ -683,6 +688,8 @@ PITCH_VALUES = (0,) + tuple(range(1, 31)) + tuple(range(-30, 0))
 WATER_OPTIONS.update(dict.fromkeys(PITCH_KEYS, PITCH_VALUES))
 
 
+TILT_KEYS = tuple("tilt%d" % n for n in range(1, 7))
+WATER_OPTIONS.update(dict.fromkeys(TILT_KEYS, (0,)))
 LENS_KEYS = tuple("lens%d" % n for n in range(1, 7))
 WATER_OPTIONS.update(dict.fromkeys(LENS_KEYS, ([60, 0, 0],)))
 ROI_KEYS = tuple("roi%d" % n for n in range(1, 7))
@@ -734,6 +741,8 @@ def sound_poll(data):
 
 
 def _valid_option(key, value):
+    if key in TILT_KEYS:
+        return _is_number(value) and -15 <= value <= 25
     if key == "spacing":
         return type(value) is int and 450 <= value <= 800
     if key in LENS_KEYS:
@@ -777,7 +786,7 @@ def _water_command(cmd, data):
             new = _water_defaults()
         else:
             key, value = data.get("key"), data.get("value")
-            keys = {"pitchAll": PITCH_KEYS, "roiAll": ROI_KEYS}.get(key, (key,)) if isinstance(key, str_types) else (key,)
+            keys = {"tiltAll": TILT_KEYS, "pitchAll": PITCH_KEYS, "roiAll": ROI_KEYS}.get(key, (key,)) if isinstance(key, str_types) else (key,)
             if not _valid_option(keys[0], value):
                 raise ValueError("invalid aquarium option")
             new = dict(WATER)
@@ -1352,8 +1361,7 @@ class MultiView(object):
         if owner not in self.members and owner in seen and seen[owner][1][2] > .18/z:
             return None
         height = -y/self.spacing
-        if abs(height) > .5:
-            height = math.copysign(1-.25/abs(height), height)
+        height = max(-2., min(2., height))
         return [3+x/self.spacing, height, min(1., max(.04, .138564/z))]
 
     def hint(self, now, panel):
@@ -1384,6 +1392,7 @@ class Viewpoint(object):
         self.challenger = None
         self.tick = 0
         self.eye = [3., 0., 0., 0.]
+        self.shoal = [3., 0.]
 
         self.source = None
         self.velocity = [0., 0., 0.]
@@ -1473,7 +1482,15 @@ class Viewpoint(object):
         self.eye[3] += (strength-self.eye[3])*dt/((225. if strength else 530.)+dt)
         if not strength and self.eye[3] < .005:
             self.eye = [3., 0., 0., 0.]
-        return {"now": now, "eye": list(self.eye),
+        # Slow response shared across all displays, independent of frame rate.
+        active = bool(strength and WATER["lure"] and CONTENT=="aquarium-camera" and not CAL)
+        if active:
+            x = min(5.5,max(.5,self.eye[0]))
+            if self.shoal[1]<.01:
+                self.shoal[0]=x
+            self.shoal[0] += (x-self.shoal[0])*dt/(1400.+dt)
+        self.shoal[1] += (float(active)-self.shoal[1])*dt/(3100.+dt)
+        return {"now": now, "eye": list(self.eye), "shoal":list(self.shoal),
                 "hint": self.multi.hint(now, panel) if self.owner is not None else None}
 
 
@@ -1588,7 +1605,7 @@ def handle_view(handler):
         if face is not None:
             if not isinstance(face, list) or len(face) != 3 or not all(
                     _is_number(x) and lo <= x <= hi for x, lo, hi in
-                    zip(face, (-2, -1, .04), (2, 1, 1))):
+                    zip(face, (-2, -2, .04), (2, 2, 1))):
                 raise ValueError()
             face[0] += panel - .5
     except (TypeError, ValueError, OverflowError):
