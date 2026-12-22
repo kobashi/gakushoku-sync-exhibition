@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.9',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.10',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -436,21 +436,42 @@ const fish=texture(512,256,c=>{
  oval(c,430,101,22,49,'#b6eff8');oval(c,432,101,17,37,'#031d32');oval(c,438,88,6,12,'white');
 });
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-// Clownfish: irregular pale bars with charcoal margins and a rounded tail.
-const clown=texture(512,256,c=>{
+// Bake a stable skin per fish. Keep the reef/noise random stream untouched.
+// 50 RGBA skins including mipmaps cost ~8.3 MiB, with one sample per pixel.
+function paintClown(c,id){
+ let state=Math.imul(id+1,0x9e3779b1)>>>0;
+ function pick(lo,hi){
+   state=(Math.imul(state,1664525)+1013904223)>>>0;
+   return lo+(hi-lo)*state/4294967296;
+ }
+ c.scale(.5,.5);
+ const hue=pick(-9,8),light=pick(-7,4);
  const g=c.createLinearGradient(0,0,0,256);
- ['#68230e','#e65404','#ff9d15','#ff6710','#ffa437','#ffd384'].forEach((s,i)=>g.addColorStop(i/5,s));
+ [[14,74,23],[21,97,46],[35,100,54],[22,100,54],[33,100,61],[39,100,76]].forEach(
+   ([h,s,l],i)=>g.addColorStop(i/5,`hsl(${h+hue},${s}%,${l+light}%)`));
  c.fillStyle=g;c.fillRect(0,0,512,256);
- for(const [path,w] of [['M62 -5 Q103 116 60 261',32],['M215 -5 C289 48 211 89 182 103 C239 150 252 150 203 260',51],['M372 -8 Q324 133 376 264',38]]){
-   stroke(c,path,'#241d22',w+16);
+ const tail=pick(40,80),mid=pick(194,245),head=pick(350,378);
+ const border=pick(10,27);
+ c.lineJoin='round';
+ function bar(path,w){
+   stroke(c,path,'#241d22',w+border);
    stroke(c,path,'#fff6e7',w);
  }
+ bar(`M${tail} -8 Q${tail+pick(5,58)} 116 ${tail+pick(-14,16)} 264`,pick(22,45));
+ // Vary the central saddle independently of the head and tail bars.
+ bar(`M${mid} -8 C${mid+pick(8,74)} 45 ${mid+pick(-18,24)} 84 ${mid-pick(4,44)} ${pick(94,143)}
+      C${mid+pick(-12,38)} 165 ${mid+pick(0,52)} 192 ${mid+pick(-30,14)} 264`,pick(36,74));
+ bar(`M${head} -8 Q${head-pick(14,63)} 133 ${head+pick(-21,18)} 264`,pick(27,50));
  for(let j=0;j<16;j++)for(let i=0;i<27;i++)
    oval(c,12+i*14+(j%2)*7,9+j*15,5,6,'#fff6d21c');
  stroke(c,'M486 145 Q505 149 513 141','#652211',5);
  oval(c,431,96,21,35,'#ffc249');oval(c,431,96,17,28,'#100f16');oval(c,437,87,5,8,'white');
+}
+const clownSkins=Array.from({length:50},(_,id)=>{
+ const bind=texture(256,128,c=>paintClown(c,id));
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+ return bind;
 });
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
 const distantFish=mesh(12,8,6);
 const fishGrid=mesh(24,14,6);
 const swimmer=program(body+`
@@ -1204,7 +1225,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
      if(!visible(x,1.2*r))continue;
      gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
      const tropical=i>=50;
-     (tropical?clown:fish)();
+     (tropical?clownSkins[i-50]:fish)();
      gl.enable(gl.DEPTH_TEST);
      const farZ=1-band++/101;
      gl.depthRange(farZ-.009,farZ);

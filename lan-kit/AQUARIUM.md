@@ -2,6 +2,12 @@
 
 本番の切り替えは [LANキットの更新手順](README.md) を参照。以下の直接URLは単独試写用。WebGL 1 が有効な Chrome が必要。通常版はカメラを使わない。単独試写ではリモコン・ハートビート・展示切替を使用しない。
 
+## クマノミの個体差（rc.10）
+
+rc.9からは台1の配信フォルダの aquarium.html、aquarium-control.html、selector.html を更新し、6台とリモコンを再読み込みする。同期サーバの再起動は不要。以前の版からは下記の手順に従う。
+
+白帯の幅、位置、湾曲、黒い縁と体色を個体番号から決める。6台を移動しても再読み込みしても同じ個体は同じ模様になる。起動時に50匹分を生成するため、ミップマップ込みの模様用メモリは約8.3 MiB。描画中の模様生成はない。
+
 ## 群れの合流・分裂と水面の見え方（rc.9）
 
 **台1の更新**　展示時間外に既存の配信フォルダをバックアップし、同期サーバを停止してから配布ZIPの server-update の中身を更新する。rc.8からは sync-server.py、aquarium.html、aquarium-control.html、selector.html の4ファイルを更新する。rc.6またはrc.7導入済みなら sync-server.py、aquarium.html、aquarium-control.html、selector.html、head/view.js の5ファイルを更新する。以前の版では head フォルダ一式も必要。サーバ起動後に6台のページとリモコンを再読み込みする。番犬の再設置は不要。
