@@ -1,5 +1,6 @@
 # 学食飾り棚・同期展示　設計と運用
 
+[視差カメラとデバッグモードの使い方（図解・A4全4ページ）](aquarium-debug.pdf)
 6台のiMacで運用する展示の資料。基準は [漂光 a43e76f](https://github.com/kobashi/gakushoku-sync-exhibition/commit/a43e76f)。正式な統合版 v3.8.0 に含まれる漂光は第6版。以下の三角測量、予測探索、校正は開発版の追加機能。
 
 **現地で最初に使う資料**　[印刷用検証票 PDF・A4全3ページ](validation/field-kit.pdf) ／ [実機検証の手順](validation/checklist.md) ／ [結果記入票](validation/results.md)

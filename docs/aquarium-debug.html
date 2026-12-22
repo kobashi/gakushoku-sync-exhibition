@@ -1,0 +1,78 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>漂光｜視差カメラとデバッグモードの使い方</title>
+<style>
+@page{size:A4;margin:0}
+*{box-sizing:border-box}body{margin:0;background:#e4edef;font:15px/1.6 "Noto Sans CJK JP",sans-serif;color:#163246}section{background:white;margin:18px auto;max-width:210mm;padding:15mm 16mm;break-after:page}section:last-child{break-after:auto}header{border-bottom:2px solid #13807e;color:#116964;font-weight:bold;letter-spacing:.07em;padding-bottom:9px}b{color:#075f63}header span{float:right}h1{font-size:27px;margin:19px 0 10px}h2{font-size:18px;margin:18px 0 6px;color:#075f63}p{margin:7px 0}aside{padding:12px 16px;background:#e5f6f3;border-left:4px solid #108079;margin:14px 0}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 9px;border-bottom:1px solid #bdd4d8;vertical-align:top;text-align:left}td:first-child{width:27%;font-weight:bold}th{background:#12394a;color:white}ol{padding-left:1.6em}li{margin:7px 0}svg{width:100%;display:block;margin:10px auto}small{color:#486878}a{color:#006a79}@media print{body,section{background:white;margin:0}section{height:297mm}*{print-color-adjust:exact}}@media screen and (max-width:660px){section{padding:16px}h1{font-size:22px}td{padding:6px}header{font-size:12px}}
+</style>
+<section><header>漂光　｜　6面展示　　v3.9.0-rc.13 <span>01 / 04</span></header>
+<h1>デバッグ画面の見方</h1>
+<p>展示セレクタで「漂光」を選び、アクアリウムのリモコンで「視差あり」にします。「デバッグモード　視点・6台の負荷」を開き、調べたい台のカードを押します。</p>
+<aside><b>どの台が追っているかを見る</b>　「採用カメラに追従」を押します。台を選ぶ操作は確認画面の切替です。追跡に使うカメラは自動で決まります。</aside>
+<svg viewBox="0 0 660 205" xmlns="http://www.w3.org/2000/svg"><rect width="660" height="205" rx="9" fill="#10273d"/><g fill="#d5ecf5" font-size="15"><text x="20" y="28">A　顔を検出している台</text><text x="348" y="28">B　ほかの台の測量から予測中</text></g>
+<path d="M330 12V192" stroke="#5b7b91"/><path d="M18 103H312 M348 103H642" stroke="#ffcf87" stroke-width="3" stroke-dasharray="12 7"/>
+<path d="M18 56H312V152H18Z M348 56H642V152H348Z" fill="#39b8ff" fill-opacity=".13" stroke="#57cbff" stroke-width="2"/>
+<ellipse cx="160" cy="91" rx="27" ry="34" stroke="#80e4cf" stroke-width="3" fill="none"/><circle cx="160" cy="91" r="5" fill="#80e4cf"/><rect x="452" y="68" width="54" height="69" stroke="#ffc64e" stroke-width="3" stroke-dasharray="8 5" fill="none"/>
+<g font-size="15"><text x="20" y="182" fill="#80e4cf">実測の楕円と中心点</text><text x="348" y="182" fill="#ffc64e">予測の四角い枠</text></g></svg>
+<small>図は表示例です。橙の横破線は、顔の有無にかかわらず同じ基準を示します。</small>
+<table><tr><th>表示</th><th>読み方</th></tr>
+<tr><td>橙の横破線</td><td>水平画角とカメラ上下角から計算した水平の目安。レンズと同じ高さで正面の点が映る位置です。上下角0°では中央、上向きでは下に移ります。</td></tr>
+<tr><td>黄の破線枠</td><td>この台で顔枠が得られないときの予測位置です。枠だけでは検出成功に数えません。画面外に出ることもあります。</td></tr>
+<tr><td>青い帯・上下線</td><td>顔を探す上下範囲です。スライダー操作中は変更案を示します。「範囲を適用」で確定します。</td></tr>
+<tr><td>緑・水色の楕円</td><td>確認した顔の位置。緑は採用・基準台、水色はほかの台です。上下の余白が小さいと立ち上がったときに見切れます。</td></tr>
+<tr><td>上段の緑点</td><td>6台で共有する左右の視点。追従率は視差への反映割合です。100%でも測定誤差はあります。</td></tr></table>
+<h2>画面下の俯瞰図</h2>
+<p>下が台1〜6、上が客席。緑点は測量位置、黄点は約160ミリ秒先の予測、線は軌跡です。「参考値」は描画に採用していない測量値です。水槽の視点にはさらに補間と速度制限がかかるので、軌跡と同時には動きません。</p>
+</section>
+<section><header>漂光　｜　カメラの校正 <span>02 / 04</span></header>
+<h1>180 mmマーカーで1台ずつ合わせる</h1>
+<aside><b>1 mで安定するなら、基準距離を1000 mmにして校正できます。</b><br>観覧者や撮影カメラが2 m先でも、校正の紙を2 m先に置く必要はありません。</aside>
+<table><tr><th>保存される値</th><th>何に使うか</th></tr>
+<tr><td>水平画角</td><td>マーカーの幅と実測距離から、Webカメラに映る横方向の範囲を推定します。</td></tr>
+<tr><td>左右角</td><td>真正面のマーカーの横ずれから、カメラが左右どちらを向いているかを補正します。</td></tr>
+<tr><td>上下角</td><td>レンズと同じ高さのマーカーの縦ずれから、見上げ・見下ろし角を補正します。</td></tr></table>
+<p>対象の1台だけを更新します。台間隔、取付高さ差、液晶の傾き、水面、仮想目線、撮影用カメラの画角は変わりません。</p>
+<svg viewBox="0 0 660 125" xmlns="http://www.w3.org/2000/svg"><rect width="660" height="125" rx="8" fill="#eef5f7"/><g font-size="15" fill="#163246"><text x="15" y="24">横から見た配置</text><rect x="89" y="42" width="12" height="72" fill="#294b62"/><circle cx="101" cy="49" r="6" fill="#16847c"/><path stroke="#16847c" stroke-dasharray="6 5" stroke-width="2" d="M108 49H539"/><path d="M540 12V86" stroke="#152f42" stroke-width="6"/><circle cx="540" cy="49" r="5" fill="#16847c"/><text x="22" y="54">レンズ</text><text x="550" y="54">黒枠の中心</text><text x="260" y="39">同じ高さ</text><text x="172" y="88">レンズから紙までの実測値　例 1000 mm</text></g></svg>
+<ol><li>「視差あり」で本番のカメラ探索方式を選びます。「実寸マーカーでカメラを校正」からA4を100%で印刷。黒枠の外寸を定規で測り、180 mm角か確認します。</li>
+<li>紙を平らな板に固定し、対象レンズの真正面に置きます。紙は鉛直にし、上から見て展示の列と平行にします。中心はレンズと同じ高さにします。</li>
+<li>対象台と実測距離を入力し「校正開始」。6台に的が出ます。紙は1〜2秒動かさず、数値が安定したら「測定値を保存」を押し、対象台と距離を確認します。</li>
+<li>保存後、紙の向きを保って左右・上下に動かします。青は65 cm奥、白はガラス面、橙は7.5 cm手前。白は固定、青と橙は逆方向に動きます。＊は表示位置を端で制限した印です。</li>
+<li>「終了」を押します。5分でも自動終了します。次の台に移って繰り返します。</li></ol>
+<small>デバッグ内の「カメラのキャリブレーション」は顔を左右2か所に置く別の手動校正です。水平画角・左右角を上書きするため、マーカー校正の直後に両方行う必要はありません。</small>
+</section>
+<section><header>漂光　｜　顔の探索と追跡 <span>03 / 04</span></header>
+<h1>「自動ズーム＋HD」とは</h1>
+<p>HDはカメラから取得する映像の大きさ、ズームは顔検出に使う範囲の切り出しです。レンズは動きません。検出した座標は原画の座標に戻して6台で共有します。</p>
+<table><tr><th>カメラ探索</th><th>動作と使い分け</th></tr>
+<tr><td>固定範囲</td><td>640×480を要求。指定した上下範囲の横幅全体を使います。動作比較の基準です。</td></tr>
+<tr><td>自動ズーム</td><td>640×480を要求。処理幅384pxなら最大約1.67倍。HDが重い台の比較に使います。</td></tr>
+<tr><td>自動ズーム＋HD</td><td>1280×720を要求。原画幅1280px・処理幅384pxなら、約2.94倍で区画を探し、追跡時は最大5倍です。変更すると6台が再読み込みされます。</td></tr></table>
+<h2>3種類の「拡大」を区別する</h2>
+<p><b>リモコンの「拡大 1倍／2倍」</b>　確認図だけを拡大します。<br><b>TRACK ×5.00</b>　原画の横幅の1/5を検出に使っています。<br><b>水槽の視差</b>　共有視点で水槽の見え方を変えます。検出倍率とは独立です。</p>
+<aside><b>表示例　1280×720 → 切出 384×216 → モデル 384×224</b><br>5倍のとき、原画の256×144を384×216に拡大し、YuNet用に下へ8pxの余白を足します。原画で幅22pxの顔は約33pxに拡大されます。細部の情報量は原画に依存します。</aside>
+<h2>探索中の英字表示</h2>
+<table><tr><td>FIXED</td><td>指定した帯を全幅で処理中。</td></tr>
+<tr><td>SEARCH</td><td>顔を探して区画を順番に移動中。全幅の確認も挟みます。</td></tr>
+<tr><td>LOCK</td><td>候補を拡大して再確認中。追跡確定前です。</td></tr>
+<tr><td>TRACK</td><td>追跡中。定期的な全幅探索では、直前のズーム表示を保持します。</td></tr>
+<tr><td>RECOVERY</td><td>顔を見失い、前の位置を中心に探索範囲を広げています。</td></tr>
+<tr><td>GUIDED</td><td>ほかの台の測量結果を手掛かりに、予測位置を探しています。</td></tr></table>
+<h2>選択したiMacで入力を確認する</h2>
+<p>対象の台を選び「○台目に入力画像を表示」を押します。左はモデル入力、右は原画全体。水色の枠は切り出し範囲、黄色い点は移動予測です。映像はリモコンには送られません。周囲の人にも見えるので確認後は停止します。約60秒で自動停止します。</p>
+</section>
+<section><header>漂光　｜　現地チェック <span>04 / 04</span></header>
+<h1>読めない・揺れるときの確認順</h1>
+<h2>マーカーが1 mより先で消える</h2>
+<p>基準距離の入力範囲は900〜2500 mmです。読み取れる距離は照明やピント、紙の角度で変わります。マーカー専用処理は全画面を横最大800pxで解析し、黒枠の幅が24px未満だと除外します。顔検出の5倍ズームは使いません。</p>
+<table><tr><th>基準距離</th><th>1 m</th><th>1.5 m</th><th>2 m</th><th>2.5 m</th></tr>
+<tr><td>横640px</td><td>100px</td><td>67px</td><td>50px</td><td>40px</td></tr>
+<tr><td>横800px</td><td>125px</td><td>83px</td><td>62px</td><td>50px</td></tr></table>
+<small>水平画角60°、黒枠180 mm、正面の理論値。必要な画素数を満たしても読み取りは保証されません。</small>
+<table><tr><td>「マーカーを探しています」</td><td>白い余白を含めて紙全体を映し、反射、逆光、影、折れ、似た模様を避けます。レンズを清掃し、ほかの台と同じ紙で比べます。</td></tr>
+<tr><td>「そのまま静止してください」</td><td>紙を固定します。直近1.3秒内に8回以上、最初と最後が0.7秒以上離れ、位置と寸法のぶれが小さいことが保存条件です。</td></tr>
+<tr><td>「距離と紙の向きを確認してください」</td><td>実測距離の単位、黒枠の外寸、紙の傾き、中心とレンズの高さを再確認します。保存後の再測定は一度終了して開始し直します。</td></tr></table>
+<h2>顔追跡の試験</h2>
+<ol><li>「撮影向け」「複数台で三角測量」「自動ズーム＋HD」「YuNet」を選びます。検出範囲は全体、処理幅は384px。入力の実解像度を確認します。</li>
+<li>正面2 mで静止し、顔の楕円、共有位置、水槽の順に見ます。「顔 32/40」は直近5秒で40回中32回に顔候補があった意味です。全幅確認も含むので100%でなくても追跡できます。</li>
+<li>隣の台までゆっくり歩き、短く顔を隠して再捕捉を確認します。撮影向けでは最後の検出から約1秒まで視点を保持し、徐々に中央・正面2 mに戻ります。</li>
+<li>8 mでは数秒静止し、共有距離と参加台を見ます。奥行きの移動は最大0.58 m/秒で、2 mから8 mへの描画追従には10秒以上かかります。</li></ol>
+<aside><b>動きが重いとき</b>　入力画像を停止し、各台のfps、最長フレーム間隔、検出時間を比較します。橙の文字は24fps未満。1台だけ遅ければ「ソフト描画」の表示も確認します。</aside>
+</section></html>
