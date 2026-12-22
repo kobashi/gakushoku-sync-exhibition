@@ -1403,10 +1403,28 @@ class Viewpoint(object):
         self.source = None
         self.velocity = [0., 0., 0.]
         self.cut = -1000
+        self.accepted = None
+        self.jump = None
 
     def film_step(self, now, dt, target, source):
         # Track the optical source, not the panel that happened to report last.
         # A change of owner within a continuous triangulation is not a cut.
+        # A single bad width estimate can shift inferred depth by a metre.
+        # Require sustained evidence before accepting a discontinuity.
+        def distant(a, b):
+            return (abs(a[0]-b[0]) > .45 or abs(a[1]-b[1]) > .32 or
+                    abs(.138564/a[2]-.138564/b[2]) > .38)
+        if self.accepted is not None and distant(target, self.accepted):
+            if not self.jump or distant(target, self.jump[1]):
+                self.jump = (now, target)
+            # Polls from the other five panels cannot confirm a cached outlier.
+            observed = self.multi.at if source == "multi" else self.seen[source][0]
+            if observed-self.jump[0] < 160:
+                self.velocity = [0., 0., 0.]
+                return
+            self.cut = now
+        self.jump = None
+        self.accepted = target
         if self.source is not None and source != self.source:
             self.cut = now
         self.source = source
@@ -1416,9 +1434,10 @@ class Viewpoint(object):
             target = [target[0]+max(-.18, min(.18, lead)), target[1], target[2]]
         # Critically damped motion. Preserve velocity through a handoff, ease
         # into the new measurement, and reject vertical footsteps independently.
-        ramp = min(1., max(0., (now-self.cut)/480.))
+        ramp = min(1., max(0., (now-self.cut)/750.))
         h = dt*.001
-        for i, omega in enumerate((7.+16.*ramp, 4.8, 6.+2.*ramp)):
+        lateral = 11.5 if source == "multi" else 6.5
+        for i, omega in enumerate((4.+(lateral-4.)*ramp, 3.8, 3.6+1.4*ramp)):
             error = self.eye[i]-target[i]
             speed = self.velocity[i]
             c = speed+omega*error
@@ -1467,13 +1486,14 @@ class Viewpoint(object):
                 if film:
                     self.last = max(self.last, self.multi.at)
             if self.eye[3] < .01:
+                self.accepted = self.jump = None
                 self.eye[:3] = target
                 self.velocity = [0., 0., 0.]
                 self.source = None
             if film:
                 self.film_step(now, dt, target, "multi" if multi else self.owner)
             else:
-                self.source = None
+                self.source = self.accepted = self.jump = None
                 self.velocity = [0., 0., 0.]
                 for i, dead in enumerate((.022, .018, .008)):
                     diff = target[i] - self.eye[i]
@@ -1482,7 +1502,9 @@ class Viewpoint(object):
                         self.eye[i] += max(-limit, min(limit, diff*dt/(118.+dt)))
         else:
             self.velocity = [0., 0., 0.]
-            if now-self.last > 700:
+            self.jump = None
+            self.cut = now
+            if now-self.last > (1000 if film else 700):
                 self.owner = None
         strength = float(self.owner is not None)
         self.eye[3] += (strength-self.eye[3])*dt/((225. if strength else 530.)+dt)

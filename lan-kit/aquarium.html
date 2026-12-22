@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.10',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.11',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -859,6 +859,29 @@ function observer(head){
          .5+(-.155/glassH+head[1]*pitch)*gain-(water.eyeOffset||0)*.001/glassH*head[3],
          (2+(z-2)*head[3])/glassH,span*.5];
 }
+// Apply the last stage after conversion from inverse face size to distance.
+// It also covers strength fades, LAN gaps and changes to the eye offset.
+// Limit the error fed to a critically damped spring to bound its velocity.
+function cameraMotion(){
+ const position=[span*.5,.5,2/glassH],velocity=[0,0,0];
+ const limits=[.85,.29,.58]; // metres/second
+ let last;
+ return (eye,ms)=>{
+   const dt=last===undefined?0:Math.max(0,Math.min(.065,(ms-last)*.001));
+   last=ms;
+   for(let i=0;i<3;i++){
+     const omega=i===0?14:10;
+     const bound=2*limits[i]/(glassH*omega);
+     const error=Math.min(bound,Math.max(-bound,position[i]-eye[i]));
+     const c=velocity[i]+omega*error,decay=Math.exp(-omega*dt);
+     position[i]+=(error+c*dt)*decay-error;
+     velocity[i]=(velocity[i]-omega*c*dt)*decay;
+     eye[i]=position[i];
+   }
+   return eye;
+ };
+}
+let followEye;
 // Keep the authored composition at the reference distance of 2 m.
 // The reef and animals occupy the near 10% of the water column.
 function parallaxPose(p,eye,screen){
@@ -1193,6 +1216,10 @@ function drawReef(layer,view,eye,light,flow,screen){
 
 function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  const eye=observer(head),screen=glassGeometry(panel);
+ if(interaction==='1'&&fixed===null&&!overview){
+   if(!followEye)followEye=cameraMotion();
+   followEye(eye,performance.now());
+ }
  // Wrap only periodic arguments before passing time to GLSL.
  const light=palettes[water.scene];
  const elapsed=seconds-water.waveAt/1000;
@@ -1315,7 +1342,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=9';
+ tracker.src='head/view.js?v=10';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
  scanner.src='head/zoom.js?v=2';

@@ -58,6 +58,20 @@ class Tracking(unittest.TestCase):
         self.assertEqual(self.view.owner, 5)
         self.assertAlmostEqual(eye[0], 4.5, delta=.05)
 
+    def test_cached_jump_and_reacquisition(self):
+        for _ in range(25):
+            eye = self.frame({2: .07})
+        self.view.update(self.now, 2, [4., .9, .14])
+        for t in range(20, 860, 20):
+            held = self.view.update(self.now+t, 5, None)['eye']
+            self.assertEqual(held[:3], eye[:3])
+            self.assertGreater(held[3], .99)
+        for t in range(860, 4500, 20):
+            pose = self.view.update(self.now+t, 4, [3.5, .25, .1])['eye']
+            self.assertLessEqual(abs(pose[0]-held[0]), .061)
+            held = pose
+        self.assertAlmostEqual(pose[0], 3.5, delta=.01)
+
     def test_reject_bad_observations(self):
         class Stub:
             def send_response(self, code): self.code = code

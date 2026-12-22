@@ -14,6 +14,14 @@
   let scan=new ZoomScan(),config='',captured=0,measured=0;
   const phases=['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'];
   const buffer=[],results=[];
+  // Wide probes still run inference. Keep both preview canvases and their
+  // dimensions from the same zoomed frame until full width persists.
+  let shown=null,lastZoom=-Infinity;
+  function previewFrame(r,now){
+    if(r.state==='FIXED')return true;
+    if(r.w<.999){lastZoom=now;return true}
+    return now-lastZoom>=680;
+  }
   let preview=false,expiry,clearFrame,region=null;
   const overlay=document.createElement('aside'),image=document.createElement('canvas');
   const status=document.createElement('div'),pixel=document.createElement('div');
@@ -46,6 +54,7 @@
   let pointer=null;
   function clearPreview(){
     clearTimeout(clearFrame);
+    shown=null;lastZoom=-Infinity;
     image.width=original.width=0;overlay.remove();
   }
   window.setInputPreview=enabled=>{
@@ -59,7 +68,7 @@
     const x=Math.floor((pointer?.[0]??.5)*image.width),y=Math.floor((pointer?.[1]??.5)*image.height);
     const [r,g,b]=pixels.getImageData(x,y,1,1).data;
     pixel.textContent='('+x+', '+y+')  '+(camera==='pico'?'Gray '+r:'BGR ['+[b,g,r].join(', ')+']')+
-      (y>=sample.height||x>=sample.width?'　ゼロ埋め':'')+'　／　この端末だけに表示';
+      (y>=shown.height||x>=shown.width?'　ゼロ埋め':'')+'　／　この端末だけに表示';
   }
   image.onpointermove=e=>{
     const rect=image.getBoundingClientRect();
@@ -70,6 +79,7 @@
   function displayInput({rgba,W,H,channels}){
     if(!preview||document.hidden||!original.width)return;
     if(image.width!==W||image.height!==H){image.width=W;image.height=H}
+    shown={...region,width:sample.width,height:sample.height};
     pixels.putImageData(new ImageData(rgba,W,H),0,0);
     const shape=channels===3?'YuNet　float32 [1,3,'+H+','+W+']':'pico　uint8 ['+H+','+W+']';
     status.textContent=shape+'　入力 '+sample.width+'×'+sample.height+'　下余白 '+(H-sample.height)+'px';
@@ -197,12 +207,13 @@
     const r=region,h=Math.max(1,Math.round(H*r.h*w/(W*r.w)));
     if(sample.width!==w||sample.height!==h){sample.width=w;sample.height=h}
     ctx.drawImage(video,W*r.x,H*r.y,W*r.w,H*r.h,0,0,w,h);
-    if(preview&&!document.hidden)drawCrop(W,H);
+    const show=preview&&!document.hidden&&previewFrame(r,performance.now());
+    if(show)drawCrop(W,H);
     const rgba=ctx.getImageData(0,0,w,h).data;
     ctx.clearRect(0,0,w,h);
     busy=true;sent=performance.now();
     captured=rtt===null?0:Math.round(Date.now()+offset);
-    worker.postMessage({rgba,w,h,preview},[rgba.buffer]);
+    worker.postMessage({rgba,w,h,preview:show},[rgba.buffer]);
   }
   async function poll(){
     if(stopped)return;
@@ -247,7 +258,13 @@
     }
     const u=Math.max(0,Math.min(1,(target-a.now)/Math.max(1,b.now-a.now)));
     for(let i=0;i<eye.length;i++){
-      const v=age>450&&i>=3?0:a.eye[i]+u*(b.eye[i]-a.eye[i]);
+      // A neutral sample carries a dummy face width of zero. Never interpolate
+      // that sentinel as a distance during acquisition or loss.
+      let v=a.eye[i]+u*(b.eye[i]-a.eye[i]);
+      if(i<3){
+        if(!a.eye[3])v=b.eye[i];
+        if(!b.eye[3])v=a.eye[i];
+      }else if(age>450)v=0;
       const blend=dt/(dt+(age>450?(i>=4?1800:420):42));
       eye[i]+=(v-eye[i])*(i<3&&eye[3]<.01?1:blend);
     }
@@ -255,9 +272,10 @@
   };
   window.cameraMetrics=()=>{
     trimResults(performance.now());
+    const frame=shown||region;
     return {camera,link:Number(link),aspect:video.videoHeight?+(video.videoWidth/video.videoHeight).toFixed(5):undefined,
-      ...(region&&video.videoHeight?{sourceW:video.videoWidth,sourceH:video.videoHeight,inputW:sample.width,inputH:sample.height,
-        phase:phases.indexOf(region.state),cropW:+region.w.toFixed(5)}:{}),
+      ...(frame&&video.videoHeight?{sourceW:video.videoWidth,sourceH:video.videoHeight,inputW:shown?.width||sample.width,inputH:shown?.height||sample.height,
+        phase:phases.indexOf(frame.state),cropW:+frame.w.toFixed(5)}:{}),
       detect:Math.min(detect,60000),
       hits:results.filter(r=>r.hit).length,checks:results.length};
   };
