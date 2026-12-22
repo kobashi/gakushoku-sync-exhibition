@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.7',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.8',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -698,7 +698,29 @@ function warningGlow(age,i){
  const rise=Math.min(1,a/.22),fade=Math.min(1,(8-a)/6.5);
  return rise*rise*(3-2*rise)*fade*fade*(3-2*fade)*(2.7+.44*Math.cos(4.4*a+i*.23));
 }
-function fishPose(i,t,age=Infinity){
+// Six waypoint centres per school, in continuous wall coordinates. The
+// approach is shaped in depth only; progress on X never depends on a face.
+function visit(g,n,visits,burst){
+ const k=g*2.399+n*1.73;
+ const rest=.56+.24*cos(k);
+ const front=.09+.035*sin(k*1.37);
+ const weight=visits?.[n]||0,rate=visits?.[n+6]||0;
+ const change=front-rest;
+ return {y:.52+.118*sin(k),z:rest+change*weight*(1-burst.fan),
+         rate:change*(rate*(1-burst.fan)-weight*burst.slope)};
+}
+function routeAt(x,g,visits,burst){
+ const w=16/9,pitch=(span-w)/5;
+ const offset=.14*sin(g*2.73);
+ const u=(x-w/2-offset)/pitch;
+ const n=Math.max(0,Math.min(4,Math.floor(u)));
+ const a=visit(g,n,visits,burst),b=visit(g,n+1,visits,burst);
+ // Ease into successive points. The outer points extend beyond the frame.
+ const f=Math.max(0,Math.min(1,u-n)),mix=f*f*(3-2*f),s=6*f*(1-f)/pitch;
+ return {y:a.y+(b.y-a.y)*mix,z:a.z+(b.z-a.z)*mix,
+         dy:(b.y-a.y)*s,dz:(b.z-a.z)*s,rate:a.rate+(b.rate-a.rate)*mix};
+}
+function fishPose(i,t,age=Infinity,visits){
  const burst=escapePose(i,age,water.runs||0);
  const g=routes[i],slot=slots[i],dir=g%2?-1:1,period=81+g%5*7+(i>=50?19:0)+Math.floor(g/5)*1.7,cycle=4.7+.38*(g%5);
  const u=TAU*mod(t/cycle+g*.37,1)-1.1;
@@ -708,34 +730,31 @@ function fishPose(i,t,age=Infinity){
  const tide=t*(.118+.009*(g%5))+g*2.4;
  const loose=.5+.5*sin(tide);
  const lane=slot===0?0:slot===1?-1:1;
- const lag=slot*(.19+.31*loose)+.042*sin(t*.33+i*4);
+ const lag=slot*(.215+.28*loose)+.024*sin(t*.25+i*4);
  const x=mod(.69+g*4.79+dir*(travel/period*(span+.4)+burst.extra-lag),span+.4)-.2;
  const effort=Math.max(burst.effort,(.5+.5*cos(u+.48+.32*slot))**3);
  const phase=mod(7.6*t+i+burst.beat+4.55*cycle/TAU*surge,TAU);
- const dive=(.24-.017*(g%5))*t+g*3.1-1.6+lane*(.22+loose*.85);
+ const path=routeAt(x,g,visits,burst);
+ const speed=(water.speed||1)*((span+.4)/period*(1+.42*(1.5*cos(u)+.6*cos(2*u)+.1*cos(3*u)))
+           -slot*.14*(.118+.009*(g%5))*cos(tide)-.006*cos(t*.25+i*4))
+           +burst.effort*2.5*(.92+.055*(g%5))/(2.1+slot*.74+.08*(g%5));
  const side=g%2?-1:1;
  const lift=side*(lane||.39);
  const away=slot===0?-1:slot===1?.6:1;
- const depth=.5-.46*cos(dive);
- const yaw=-.72*sin(dive);
- const y=.55+.127*sin(g*4+t*.19)+.016*sin(u)+.025*sin(t*.72+i)
-          +side*lane*(.055+.075*loose);
- const angle=.16*cos(t*.19+g*4)+.068*cos(u)+.057*cos(t*.72+i);
+ const drift=t*.23+i*2.7;
+ const depth=path.z+.048*sin(drift)+lane*(.025+.04*loose);
+ // The velocity tangent includes movement of the waypoint itself.
+ const dz=path.dz*dir*speed+path.rate+.01104*cos(drift)*(water.speed||1);
+ const yaw=-.83*dz/Math.hypot(speed,dz);
+ const y=path.y+.012*sin(u)+.024*sin(t*.54+i)+side*lane*(.055+.075*loose);
+ const angle=Math.atan(path.dy*dir)+.068*cos(u)+.075*cos(t*.54+i);
  return {i,x,y,dir,phase,angle,effort,depth,yaw,lift,away,burst,
-         dx:0,dy:0,dz:0,turn:0};
+         dy:0,dz:0,turn:0};
 }
-function school(t,age,lure){
+function school(t,age,visits){
  const fish=[];
- for(let i=0;i<water.fish;i++)fish.push(fishPose(i,t,age));
- for(let i=0;i<(water.tropical||0);i++)fish.push(fishPose(50+i,t,age));
- // Smooth compression toward the tracked viewer, not a teleport to a panel.
- // Leave some independent swimmers. An alarm temporarily releases the school.
- if(lure&&lure[1]>0)for(const p of fish){
-   const dx=lure[0]-p.x, edge=Math.min(1,Math.max(0,Math.min(p.x,span-p.x)));
-   const pull=(.58+.21*sin(routes[p.i]*3.42))*lure[1]*(1-p.burst.fan)*edge;
-   p.x+=pull*dx*Math.exp(-dx*dx/12);
-   p.y+=(.49-p.y)*pull*.32;
- }
+ for(let i=0;i<water.fish;i++)fish.push(fishPose(i,t,age,visits));
+ for(let i=0;i<(water.tropical||0);i++)fish.push(fishPose(50+i,t,age,visits));
  // Broad phase: after sorting, only inspect neighbours inside the X radius.
  fish.sort((a,b)=>a.x-b.x);
  // Evaluate against unmodified positions so iteration order cannot steer a fish.
@@ -751,15 +770,13 @@ function school(t,age,lure){
    const pull=.075*align-.43*repel;
    const lift=dy*pull+.032*repel*repel*(dy>=0?-1:1);
    const steer=(b.angle-a.angle)*align*.19;
-   a.dx+=dx*pull;b.dx-=dx*pull;
    a.dy+=lift;b.dy-=lift;
    a.dz+=dz*pull;b.dz-=dz*pull;
    a.turn+=steer;b.turn-=steer;
  }
  for(const p of fish){
    const {i,burst,lift,away}=p;
-   p.x=mod(p.x+.2+.09*Math.tanh(p.dx/.09),span+.4)-.2;
-   const z=Math.min(.99,Math.max(.01,p.depth+.08*Math.tanh(p.dz/.08)));
+   const z=Math.min(.99,Math.max(.01,p.depth+.024*Math.tanh(p.dz/.12)));
    p.depth=z+burst.fan*.45*((away>0?1:0)-z)*Math.abs(away);
    const scale=1/(1+2.25*p.depth);
    p.r=(.113+.012*(i%5))*scale;
@@ -769,11 +786,11 @@ function school(t,age,lure){
  }
  return fish.sort((a,b)=>a.i-b.i);
 }
-function inhabitants(t,age,lure){
+function inhabitants(t,age,visits){
  const list=[];
  // Preserve the hero and distribute remaining animals over all panels.
  for(let i=0;i<23;i++)if(i===22||(i*7)%22<water.density-1)list.push({i,...jellyPose(i,t)});
- list.push(...school(t,age,lure));
+ list.push(...school(t,age,visits));
  return list.sort((a,b)=>b.depth-a.depth);
 }
 // World units are one LCD height. +Y points down, +depth behind the glass.
@@ -801,7 +818,10 @@ function parallaxPose(p,eye,screen){
  const edge=Math.min(1,Math.max(0,Math.min(p.x,span-p.x)/.75));
  const d=.10*screen[2]*p.depth*edge*edge*(3-2*edge);
  const ref=1+d*glassH/2;
- const [x,y,k]=projectGlass(eye[3]+(p.x-eye[3])*ref,.5+(p.y-.5)*ref,d,eye,screen);
+ // Fish follow physical X coordinates. Undoing the neutral projection
+ // here would move them sideways whenever a waypoint changes depth.
+ const worldX=p.yaw!==undefined?p.x:eye[3]+(p.x-eye[3])*ref;
+ const [x,y,k]=projectGlass(worldX,.5+(p.y-.5)*ref,d,eye,screen);
  p.x=x;p.y=y;p.r*=k*ref;
 }
 // Three depth bands, interleaved with the swimmers. Coordinates are shared
@@ -1143,8 +1163,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  gl.drawArrays(gl.POINTS,0,low?900:1800);
  const visible=(x,r)=>x+r>=left&&x-r<=left+width;
  const age=water.alarmAt?seconds-water.alarmAt/1000:Infinity;
- const lure=head[5]>0?[(head[4]-3)*step+span*.5,head[5]]:null;
- const creatures=inhabitants(t,age,lure);
+ const creatures=inhabitants(t,age,head.length===16?head.slice(4):null);
  // Back-to-front fish use disjoint depth bands. Only reefs clear depth again.
  let band=0;
  gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -1249,7 +1268,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=8';
+ tracker.src='head/view.js?v=9';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
  scanner.src='head/zoom.js?v=2';

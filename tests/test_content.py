@@ -132,26 +132,34 @@ class Selection(unittest.TestCase):
         self.select('aquarium-camera')
         def put(k,v):
             return self.server['ctl_command'](dict(cmd='aquarium.set',key=k,value=v))['aquarium']
-        for key,value in [('tiltAll',10),('tilt5',-4.5),('surface',140),('bottom',160),
+        for key,value in [('tiltAll',10),('tilt5',-4.5),('surface',134),('bottom',160),
                           ('tank',3800),('tropical',50),('fish',50)]:
             put(key,value)
-        for key,value in [('tiltAll',26),('tilt1',True),('tropical',51),('tank',0)]:
+        for key,value in [('tiltAll',26),('tilt1',True),('surface',133),('tropical',51),('tank',0)]:
             with self.assertRaises(ValueError):
                 put(key,value)
         self.start()
         w=self.server['ctl_snapshot']()['aquarium']
         self.assertEqual([w[k] for k in ('fish','tropical','tilt2','tilt5','pitch5','surface','bottom','tank')],
-                         [50,50,10,-4.5,0,140,160,3800])
+                         [50,50,10,-4.5,0,134,160,3800])
         v=self.server['Viewpoint']()
         for t in range(10000,20000,100):
             s=v.update(t,4,[3.5,0,.1])
-        self.assertAlmostEqual(s['shoal'][0],3.5)
-        self.assertGreater(s['shoal'][1],.9)
-        for t in range(20000,32000,100):
-            s=v.update(t,4,None)
-        self.assertLess(s['shoal'][1],.05)
+        self.assertEqual(len(s['waypoints']),12)
+        self.assertGreater(s['waypoints'][3],.95)
+        self.assertEqual(sum(s['waypoints'][:6]),s['waypoints'][3])
+        for t in range(20000,28000,100):
+            v.update(t,4,[3.5,0,.1])
+            s=v.update(t,5,[3.5,0,.1])
+        self.assertGreater(min(s['waypoints'][3:5]),.95)
+        for t in range(28000,40000,100):
+            s=v.update(t,5,[3.5,0,.1])
+        self.assertLess(s['waypoints'][3],.02)
+        self.assertGreater(s['waypoints'][4],.95)
         put('lure',0)
-        self.assertEqual(self.server['Viewpoint']().update(10100,2,[1.5,0,.1])['shoal'][1],0)
+        for t in range(40000,52000,100):
+            s=v.update(t,5,[3.5,0,.1])
+        self.assertLess(max(s['waypoints'][:6]),.02)
 
     def test_school_size(self):
         self.select('aquarium')

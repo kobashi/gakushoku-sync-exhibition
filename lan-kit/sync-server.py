@@ -666,7 +666,7 @@ WATER_OPTIONS = {
     "fish": (5, 2, 0, 10, 15, 25, 35, 50),
     "tropical": (0, 2, 5, 10, 15, 25, 35, 50),
     "lure": (1, 0),
-    "surface": (175, 140, 225),
+    "surface": (175, 134, 140, 225),
     "bottom": (135, 115, 160),
     "tank": (2800, 1800, 3800),
     "sound": ("off", "normal", "sensitive"),
@@ -1392,7 +1392,8 @@ class Viewpoint(object):
         self.challenger = None
         self.tick = 0
         self.eye = [3., 0., 0., 0.]
-        self.shoal = [3., 0.]
+        self.approach = [0.]*6
+        self.visits = [0.]*6
 
         self.source = None
         self.velocity = [0., 0., 0.]
@@ -1482,15 +1483,18 @@ class Viewpoint(object):
         self.eye[3] += (strength-self.eye[3])*dt/((225. if strength else 530.)+dt)
         if not strength and self.eye[3] < .005:
             self.eye = [3., 0., 0., 0.]
-        # Slow response shared across all displays, independent of frame rate.
-        active = bool(strength and WATER["lure"] and CONTENT=="aquarium-camera" and not CAL)
-        if active:
-            x = min(5.5,max(.5,self.eye[0]))
-            if self.shoal[1]<.01:
-                self.shoal[0]=x
-            self.shoal[0] += (x-self.shoal[0])*dt/(1400.+dt)
-        self.shoal[1] += (float(active)-self.shoal[1])*dt/(3100.+dt)
-        return {"now": now, "eye": list(self.eye), "shoal":list(self.shoal),
+        # Each confirmed camera moves its own waypoint. Two low-pass stages
+        # give a continuous approach and departure even across owner changes.
+        enabled = WATER["lure"] and CONTENT=="aquarium-camera" and not CAL
+        rates = []
+        for i in range(6):
+            detected = bool(enabled and i+1 in self.seen)
+            self.approach[i] += (float(detected)-self.approach[i])*dt/(1150.+dt)
+            old = self.visits[i]
+            self.visits[i] += (self.approach[i]-old)*dt/(1650.+dt)
+            rates.append((self.approach[i]-self.visits[i])/1.65)
+        return {"now": now, "eye": list(self.eye),
+                "waypoints": [round(x,5) for x in self.visits+rates],
                 "hint": self.multi.hint(now, panel) if self.owner is not None else None}
 
 

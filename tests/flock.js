@@ -46,20 +46,65 @@ for(const p of school(40,0)){
  assert(Math.abs(Math.sin(p.phase)-Math.sin(last.phase))<1e-8);
 }
 water.fish=water.tropical=50;
-let free=0,pulled=0;
+let free=0,close=0,n=0;
 for(let j=0;j<100;j++){
- const t=1780000000+j*1.75,target=1+j%6*1.83;
- const rest=school(t,Infinity),near=school(t,Infinity,[target,1]);
+ const t=1780000000+j*1.75,id=j%6,target=8/9+id*(span-16/9)/5;
+ const visits=Array(12).fill(0);
+ visits[id]=1;
+ const rest=school(t,Infinity),near=school(t,Infinity,visits);
  assert.equal(near.length,100);
  assert.equal(near.filter(p=>p.i>=50).length,50);
- assert.deepEqual(school(t,1.2,[target,1]),school(t,1.2));
+ assert.deepEqual(school(t,1.2,visits),school(t,1.2));
  for(let i=0;i<100;i++){
    const p=near[i];
    assert([p.x,p.y,p.r,p.depth,p.phase,p.effort,p.angle,p.yaw].every(Number.isFinite));
    assert(p.depth>=0&&p.depth<=1);
-   free+=Math.abs(rest[i].x-target)<.9;
-   pulled+=Math.abs(p.x-target)<.9;
+   assert.equal(p.x,rest[i].x);
+   if(Math.abs(p.x-target)<.45){free+=rest[i].depth;close+=p.depth;n++}
  }
 }
-assert(pulled>free*1.2);
-console.log('100 fish, mean local counts',free/100,pulled/100);
+assert(close<free*.45);
+console.log('100 fish, mean depth at visited waypoint',free/n,close/n);
+for(const speed of [.6,1,1.4]){
+ water.speed=speed;
+ water.runs=0;
+ let prev;
+ for(let f=0;f<720;f++){
+   const seconds=f/24,age=seconds-9;
+   const visits=Array.from({length:6},(_,k)=>.5+.5*Math.sin(seconds*.5+k));
+   const next=school(1.78e9+seconds*speed,age,visits);
+   if(prev)for(const p of next){
+     const delta=(p.x-prev[p.i].x)*p.dir;
+     const travel=delta< -span/2?delta+span+.4:delta;
+     assert(travel>0&&travel<.1,'direction '+[speed,seconds,p.i,travel]);
+   }
+   prev=next;
+ }
+}
+console.log('Forward swimming through approach, scatter and recovery OK');
+const projection=html.slice(html.indexOf('const glassH='),html.indexOf('// Three depth bands'));
+const project=new Function('span',projection+';return parallaxPose;')(span);
+// Fixed observer in front of each screen. Test the *projected* motion
+// during a full approach and release, not just world-space travel.
+for(const speed of [.6,1,1.4]){
+ water.speed=speed;
+for(const n of [0,1,2,3,4,5]){
+ const target=8/9+n*(span-16/9)/5;
+ let last,rev=0,moves=0,dxMax=0;
+ const eye=[target,.38,2/.26775,span/2];
+ for(let k=0;k<300;k++){
+  const points=Array(12).fill(0);
+  points[n]=.5-.5*Math.cos(k*.025);
+  const f=school(1.79e9+k*.08*speed,Infinity,points);
+  for(const p of f){
+    project(p,eye,[0,1,2.8/.26775,.504]);
+    if(!last||Math.abs(p.x-target)>.89)continue;
+    const step=(p.x-last[p.i].x)*p.dir;
+    moves++; if(step<0)rev++;dxMax=Math.min(dxMax,step);
+  }
+  last=f;
+ }
+ assert(moves>0&&rev===0,JSON.stringify({n,speed,rev,moves,dxMax}));
+}
+}
+console.log('Six projected waypoint passes at 2 m OK');
