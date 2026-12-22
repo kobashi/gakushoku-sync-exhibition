@@ -2,7 +2,7 @@
 
 大学の学食の飾り棚に並べた6台のiMac（21.5インチ Late 2012 / macOS Catalina / Chrome 128）で、6面が1枚のパノラマになる同期展示を行うためのコンテンツと運用キットです。
 
-[統合版 v3.9.0-rc.12 導入手順](docs/release-3.9.md) ／ クリスマス v3.5.1 ／ 漂光 三角測量版 ／ [共同開発とブランチ運用](DEVELOPMENT.md) ／ [AI向け作業指針](AGENTS.md)
+[統合版 v3.9.0-rc.13 導入手順](docs/release-3.9.md) ／ クリスマス v3.5.1 ／ 漂光 三角測量版 ／ [共同開発とブランチ運用](DEVELOPMENT.md) ／ [AI向け作業指針](AGENTS.md)
 
 ## 漂光の開発版・実機検証
 

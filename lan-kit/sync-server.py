@@ -1269,7 +1269,7 @@ class MultiView(object):
         if den < .004:
             return None
         z = -sum((p-x)*(a-u)+(q-y)*(b-v) for p, q, a, b in rows)/den
-        if .3 <= z <= 5.:
+        if .3 <= z <= 10.:
             return [x+u*z, y+v*z, z]
 
     def residual(self, i, pos):
@@ -1341,8 +1341,10 @@ class MultiView(object):
             self.axes = [AxisFilter(x) for x in pos]
             self.trail = []
         elif dt >= .025:
+            # Small ray errors amplify in depth as the baseline narrows.
+            distance_noise = max(0., pos[2]-3.)*.012
             for axis, x in zip(self.axes, pos):
-                axis.correct(x, dt, (.035+err)**2)
+                axis.correct(x, dt, (.035+err+distance_noise)**2)
         else:
             if len(ids) > len(self.members):
                 # Refine a simultaneous pair with extra rays without advancing time.
@@ -1367,7 +1369,7 @@ class MultiView(object):
             return None
         height = -y/self.spacing
         height = max(-2., min(2., height))
-        return [3+x/self.spacing, height, min(1., max(.04, .138564/z))]
+        return [3+x/self.spacing, height, min(1., max(.01386, .138564/z))]
 
     def hint(self, now, panel):
         if not self.axes or now-self.at > 500:
@@ -1413,7 +1415,7 @@ class Viewpoint(object):
         # Require sustained evidence before accepting a discontinuity.
         def distant(a, b):
             return (abs(a[0]-b[0]) > .45 or abs(a[1]-b[1]) > .32 or
-                    abs(.138564/a[2]-.138564/b[2]) > .38)
+                    abs(.138564/a[2]-.138564/b[2]) > max(.38, .09*.138564/b[2]))
         if self.accepted is not None and distant(target, self.accepted):
             if not self.jump or distant(target, self.jump[1]):
                 self.jump = (now, target)
@@ -1497,7 +1499,7 @@ class Viewpoint(object):
                 self.velocity = [0., 0., 0.]
                 for i, dead in enumerate((.022, .018, .008)):
                     diff = target[i] - self.eye[i]
-                    if abs(diff) > dead:
+                    if abs(diff) > (min(dead, self.eye[2]*.05) if i == 2 else dead):
                         limit = dt * (.003 if i != 2 else .00045)
                         self.eye[i] += max(-limit, min(limit, diff*dt/(118.+dt)))
         else:
@@ -1636,7 +1638,7 @@ def handle_view(handler):
         if face is not None:
             if not isinstance(face, list) or len(face) != 3 or not all(
                     _is_number(x) and lo <= x <= hi for x, lo, hi in
-                    zip(face, (-2, -2, .04), (2, 2, 1))):
+                    zip(face, (-6, -2, .0138), (6, 2, 1))):
                 raise ValueError()
             face[0] += panel - .5
     except (TypeError, ValueError, OverflowError):

@@ -98,7 +98,7 @@
 <label>処理幅 <select id="roiWidth"><option>384</option><option>512</option><option>640</option></select> px</label>
 <p id="roiNote"></p>
 <button id="applyROI" style="width:100%;margin-top:8px">範囲を適用</button>
-<p>青い帯が検出範囲です。上下に顔全体が収まる余白を確保してください。自動ズームは処理幅384pxを推奨。カメラの実効幅と処理幅が同じ場合、ズームは等倍です。</p>
+<p>青い帯が検出範囲です。上下に顔全体が収まる余白を確保してください。自動ズームは処理幅384pxを推奨。遠距離は「自動ズーム＋HD」で最大5倍。撮影解像度と処理幅によって上限は変わります。</p>
 </fieldset>
 <div id="stations"></div>
 <p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
@@ -125,7 +125,7 @@
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.12</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.13</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -438,29 +438,36 @@ function markCamera(first){
 }
 field('mark1').onclick=()=>markCamera(true);
 field('mark2').onclick=()=>markCamera(false);
+let farPlanUntil=0;
 function drawPlan(data){
  const g=field('floor').getContext('2d'),s=state?.aquarium,m=data?.multi,out=field('position');
  g.clearRect(0,0,900,580);
  if(!s?.spacing||!data?.camera){out.textContent='視差カメラの接続待ち';return}
- const X=x=>450+145*x,Z=z=>510-145*z;
+ // Keep the plot scale stable when detections flicker near the edge.
+ const now=performance.now(),edge=now<farPlanUntil?285:325;
+ if((m?.point?.[2]||0)*100>edge||Object.values(data.faces||{}).some(f=>distance(f[2])>edge))
+   farPlanUntil=now+1500;
+ const far=now<farPlanUntil;
+ const range=far?10.5:3.5,scale=507.5/range;
+ const X=x=>450+scale*x,Z=z=>510-scale*z;
  const line=(x,z,u,v,color,width=2)=>{
    g.beginPath();g.moveTo(X(x),Z(z));g.lineTo(X(u),Z(v));g.strokeStyle=color;g.lineWidth=width;g.stroke();
  };
  g.font='28px sans-serif';
- for(let z=1;z<=3;z++){
-   line(-3,z,3,z,'#25425e');g.fillStyle='#9db7cc';g.fillText(z+'m',18,Z(z)-8);
+ for(let z=1;z<range;z++){
+   line(-435/scale,z,435/scale,z,'#25425e');g.fillStyle='#9db7cc';g.fillText(z+'m',18,Z(z)-8);
  }
  for(let i=1;i<=6;i++){
    const x=(i-3.5)*s.spacing*.001,[fov,yaw]=s['lens'+i],ray=m?.rays[i];
    if(i===(chosen||data.owner||1)){
      g.beginPath();g.moveTo(X(x),Z(0));
-     for(const a of [-.5,.5])g.lineTo(X(x+3.5*Math.tan((yaw+a*fov)*rad)),Z(3.5));
+     for(const a of [-.5,.5])g.lineTo(X(x+range*Math.tan((yaw+a*fov)*rad)),Z(range));
      g.fillStyle='#5ebaff25';g.fill();
    }
-   if(ray)line(x,0,x+3.5*ray[0],3.5,m.members.includes(i)?'#74f4da':'#8292a5',3);
+   if(ray)line(x,0,x+range*ray[0],range,m.members.includes(i)?'#74f4da':'#8292a5',3);
    g.fillStyle=m?.members.includes(i)?'#74f4da':'#a7bfd3';
-   g.fillRect(X(x)-31,509,62,8);g.fillText(i,X(x)-8,552);
-   if(data.stats[i]?.phase===5){g.strokeStyle='#ffc64e';g.strokeRect(X(x)-32,504,64,60)}
+   g.fillRect(X(x)-(far?10:31),509,far?20:62,8);g.fillText(i,X(x)-8,552);
+   if(data.stats[i]?.phase===5){g.strokeStyle='#ffc64e';g.strokeRect(X(x)-(far?12:32),504,far?24:64,60)}
  }
  if(!m?.point){
    out.textContent=!data.owner?'探索中':'単眼推定中　'+data.owner+'台目';return;
@@ -487,7 +494,7 @@ function seaEstimate(w,eye,p){
  const a=(w['tilt'+p]||0)*Math.PI/180,D=w.tank,S=w.surface;
  const physical=155-eye[1]*w.spacing,offset=w.eyeOffset||0;
  const E=(physical*w.gain+offset)*eye[3];
- const Z=2000+(Math.max(380,Math.min(5000,138.564/Math.max(.001,eye[2])))-2000)*eye[3];
+ const Z=2000+(Math.max(380,Math.min(10000,138.564/Math.max(.001,eye[2])))-2000)*eye[3];
  const h=(E*D+Z*S)/((Z+D)*Math.cos(a)-(S-E)*Math.sin(a));
  const limit=133.875*Math.cos(a)-(S-133.875*Math.cos(a))*(Z+133.875*Math.sin(a))/(D-133.875*Math.sin(a));
  return {physical,E,limit,offset,percent:Math.min(100,Math.max(0,50-100*h/267.75))};
@@ -574,7 +581,7 @@ function showDebug(data){
  text(box?'顔の余白　上 '+top+'%　下 '+bottom+'%'+(nearEdge?'　端に注意':''):
       face?'画角データ待ち':hint?'黄破線枠は予測位置（画角外の場合あり）':'顔を画面に入れてください',24,744,nearEdge?'#ffcf87':green);
  output.textContent=!camera?'「視差あり」で追跡を開始':owner?
-   '共有位置 '+eye[0].toFixed(2)+' 台分　追従率 '+Math.round(eye[3]*100)+'%':'顔の検出を待っています';
+   '共有距離 約'+distance(eye[2])+' cm　位置 '+eye[0].toFixed(2)+' 台分　追従率 '+Math.round(eye[3]*100)+'%':'顔の検出を待っています';
 }
 async function pollDebug(){
  if(reading||!diag.open||diagnostics.hidden||document.hidden)return;

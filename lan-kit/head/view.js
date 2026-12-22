@@ -11,11 +11,12 @@
   let previous=[],lock=null,observed=0,stamp=-1,sent=0,stopped=false;
   const requested=programme?water.detector:q.get('detector');
   const hd=water.scan==='hd',auto=hd||water.scan==='auto';
-  let scan=new ZoomScan(),config='',captured=0,measured=0;
+  let scan=new ZoomScan(hd,panel),config='',captured=0,measured=0;
   const phases=['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'];
   const buffer=[],results=[];
   // Wide probes still run inference. Keep both preview canvases and their
   // dimensions from the same zoomed frame until full width persists.
+  let lastCrop=null,probeUntil=0;
   let shown=null,lastZoom=-Infinity;
   function previewFrame(r,now){
     if(r.state==='FIXED')return true;
@@ -94,14 +95,14 @@
     while(results.length&&now-results[0].at>5000)results.shift();
   }
   function near(a,b){
-    return Math.hypot(a[0]-b[0],a[1]-b[1])<Math.max(.083,a[2]*.73)
+    return Math.hypot(a[0]-b[0],a[1]-b[1])<Math.max(.03,a[2]*.85)
       && Math.abs(a[2]-b[2])<a[2]*.38;
   }
   function confirm(boxes){
     const now=performance.now();
     // Require two hits in three frames, tolerating one missed detection.
     previous=previous.filter(frame=>now-frame.at<=480);
-    const current=lock&&now-observed<400;
+    const current=lock&&(now-observed<400||now<probeUntil);
     const stable=boxes.filter(a=>(current&&near(a,lock))||
       previous.some(frame=>frame.boxes.some(b=>near(a,b))));
     previous.push({at:now,boxes});
@@ -110,12 +111,24 @@
     const old=current&&stable.find(a=>near(a,lock));
     const best=old&&old[2]*1.12>=stable[0][2]?old:stable[0];
     // Small width errors at 2 m amplify lateral jitter in the shared pose.
-    const size=best===old ? .6*lock[2]+.4*best[2]:best[2];
-    lock=[best[0],best[1],size,best[3]];observed=now;measured=captured;
+    if(best===old){
+      // Full-width checks can shift the same face by several pixels. A
+      // different, nearer candidate can still trigger the next LOCK crop.
+      if(region.probe)return;
+      const dt=Math.min(300,now-observed);
+      const shift=Math.hypot(best[0]-lock[0],best[1]-lock[1])/lock[2];
+      const change=Math.abs(best[2]/lock[2]-1);
+      const blend=(tau,motion)=>1-Math.exp(-dt*(1+motion)/tau);
+      const xy=blend(390,Math.min(10,shift*shift*70));
+      const size=blend(560,Math.min(10,change*change*300));
+      lock=best.map((v,i)=>lock[i]+(v-lock[i])*(i<2?xy:size));
+    }else lock=best;
+    observed=now;measured=captured;probeUntil=0;
     return lock;
   }
   function observation(){
-    if(!lock||performance.now()-observed>260)return null;
+    const now=performance.now();
+    if(!lock||(now-observed>260&&now>=probeUntil))return null;
     const [x,y,s]=lock;
     // Convert face widths to pitches using the actual hidden screen gap.
     const ratio=.16/((water.spacing||528)*.001);
@@ -133,11 +146,11 @@
     const height=(dy*Math.cos(pitch)-focal*Math.sin(pitch))*ratio/s-mount/(water.spacing||528);
     // Avoid flattening vertical movement above one panel pitch.
     const vertical=clamp(height,2);
-    return [clamp(lateral*ratio/s,2),vertical,
-            Math.min(1,Math.max(.04,s*calibration*.8660254/Math.max(.2,depth)))].map(v=>+v.toFixed(4));
+    return [clamp(lateral*ratio/s,6),vertical,
+            Math.min(1,Math.max(.01386,s*calibration*.8660254/Math.max(.2,depth)))].map(v=>+v.toFixed(4));
   }
   function closeCamera(){
-    window.setInputPreview(false);region=null;config='';
+    window.setInputPreview(false);lastCrop=region=null;probeUntil=0;config='';
     results.length=0;detect=0;
     ready=busy=false;previous=[];lock=null;
     worker?.terminate();stream?.getTracks().forEach(t=>t.stop());
@@ -169,7 +182,12 @@
         // Return to full camera coordinates before matching or correcting pitch.
         const boxes=detect<350?scan.restore(region,data):[];
         const confirmed=confirm(boxes);
-        if(auto)scan.update(now,boxes,confirmed);
+        if(auto){
+          // Only use a probe to propose a closer face, not to resize a
+          // stable crop on a transient change in the same face's width.
+          const candidates=region.probe&&lock?boxes.filter(b=>!near(b,lock)):boxes;
+          scan.update(now,candidates,confirmed);
+        }
       };
       stream.getVideoTracks()[0].onended=()=>{
         camera='disconnected';closeCamera();
@@ -200,13 +218,18 @@
     const W=video.videoWidth,H=video.videoHeight,top=start/100,fraction=(end-start)/100;
     const w=Math.min(width,W),key=[W,H,start,end,w].join();
     if(config!==key){
-      config=key;scan=new ZoomScan();
+      config=key;scan=new ZoomScan(hd,panel);lastCrop=null;probeUntil=0;
       previous=[];lock=null;results.length=0;
     }
     region=scan.next(performance.now(),W,top,fraction,w,auto);
     const r=region,h=Math.max(1,Math.round(H*r.h*w/(W*r.w)));
     if(sample.width!==w||sample.height!==h){sample.width=w;sample.height=h}
     ctx.drawImage(video,W*r.x,H*r.y,W*r.w,H*r.h,0,0,w,h);
+    if(r.probe){
+      // Hold the last confirmed coordinates for this extra interval. Keep
+      // the original capture stamp so fusion never counts them twice.
+      probeUntil=observed+570;
+    }else lastCrop={...r,width:w,height:h};
     const show=preview&&!document.hidden&&previewFrame(r,performance.now());
     if(show)drawCrop(W,H);
     const rgba=ctx.getImageData(0,0,w,h).data;
@@ -272,9 +295,9 @@
   };
   window.cameraMetrics=()=>{
     trimResults(performance.now());
-    const frame=shown||region;
+    const frame=shown||lastCrop||region;
     return {camera,link:Number(link),aspect:video.videoHeight?+(video.videoWidth/video.videoHeight).toFixed(5):undefined,
-      ...(frame&&video.videoHeight?{sourceW:video.videoWidth,sourceH:video.videoHeight,inputW:shown?.width||sample.width,inputH:shown?.height||sample.height,
+      ...(frame&&video.videoHeight?{sourceW:video.videoWidth,sourceH:video.videoHeight,inputW:frame.width||sample.width,inputH:frame.height||sample.height,
         phase:phases.indexOf(frame.state),cropW:+frame.w.toFixed(5)}:{}),
       detect:Math.min(detect,60000),
       hits:results.filter(r=>r.hit).length,checks:results.length};

@@ -535,6 +535,21 @@ class Selection(unittest.TestCase):
         self.assertEqual(view.owner,4)
         self.assertAlmostEqual(eye[0],3+x/.528,delta=.08)
 
+    def test_eight_metre_tracking(self):
+        self.select('aquarium-camera')
+        model = self.server['MultiView'](self.server['_water_defaults']())
+        for i in (1, 3, 4, 6):
+            u, v, width = model.cams[i].project([.1, .12, 8.])
+            model.observe(10000, i, 10000, [u, .5+v, width, .04], 1.)
+        self.assertEqual(model.members, [1, 3, 4, 6])
+        x, y, size = model.target(10000, 3, {})
+        self.assertAlmostEqual(.138564/size, 8.)
+        self.assertAlmostEqual(x, 3+.1/.528)
+        self.assertAlmostEqual(y, -.12/.528)
+        req = Request('/aquarium-view', dict(panel=1, face=[2.5, 0, .0173]))
+        self.server['handle_post'](req)
+        self.assertEqual(req.code, 200)
+
     def test_multiview_limits(self):
         self.select('aquarium-camera')
         for key, value in [('lens3',[34,0,0]), ('lens1',[60,True,0]),
