@@ -132,16 +132,23 @@ class Selection(unittest.TestCase):
         self.select('aquarium-camera')
         def put(k,v):
             return self.server['ctl_command'](dict(cmd='aquarium.set',key=k,value=v))['aquarium']
-        for key,value in [('tiltAll',10),('tilt5',-4.5),('surface',134),('bottom',160),
+        for key,value in [('tiltAll',10),('tilt5',-4.5),('surface',140),('eyeOffset',-155),('bottom',160),
                           ('tank',3800),('tropical',50),('fish',50)]:
             put(key,value)
-        for key,value in [('tiltAll',26),('tilt1',True),('surface',133),('tropical',51),('tank',0)]:
+        for key,value in [('tiltAll',26),('tilt1',True),('surface',134),('eyeOffset',-601),('tropical',51),('tank',0)]:
             with self.assertRaises(ValueError):
                 put(key,value)
         self.start()
         w=self.server['ctl_snapshot']()['aquarium']
         self.assertEqual([w[k] for k in ('fish','tropical','tilt2','tilt5','pitch5','surface','bottom','tank')],
-                         [50,50,10,-4.5,0,134,160,3800])
+                         [50,50,10,-4.5,0,140,160,3800])
+        self.assertEqual(w['eyeOffset'], -155)
+        path = self.kit/'content.json'
+        old = json.loads(path.read_text())
+        old['aquarium']['surface'] = 134
+        path.write_text(json.dumps(old))
+        self.start()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['surface'], 140)
         v=self.server['Viewpoint']()
         for t in range(10000,20000,100):
             s=v.update(t,4,[3.5,0,.1])

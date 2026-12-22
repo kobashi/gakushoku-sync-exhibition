@@ -47,6 +47,11 @@
 <p>緑枠は採用中のカメラ。各台をタップすると、その台の検出位置を拡大表示します。</p>
 <canvas id="map" width="900" height="770" aria-label="全体の共有視点と選択したカメラの頭の位置"></canvas>
 <output id="target">接続中…</output>
+<h3>水面と共有視点</h3>
+<output id="seaInfo"></output>
+<p>いつもの観覧位置で静止して合わせます。補正は全台共通で、追従中の仮想視点にだけ適用します。水面の割合は遠方の減光を含まない目安です。</p>
+<button id="eyeCenter" disabled>今の目線を液晶中心に合わせる</button>
+<div class="grid"><button id="eyeDown">下げる 2 cm</button><button id="eyeReset">補正なし</button><button id="eyeUp">上げる 2 cm</button></div>
 <button id="follow">採用カメラに追従</button>
 <label>拡大 <select id="zoom"><option value="1">1倍</option><option value="2">2倍</option></select></label>
 <fieldset id="mount" style="margin:14px 0;border:1px solid #41607d;border-radius:10px">
@@ -120,7 +125,7 @@
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <button id="waterReset" class="auto">漂光の設定を初期値に戻す</button>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.8</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.9</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -133,7 +138,7 @@ var waterFields = [
   ['fish','小魚（6面全体）',counts],
   ['tropical','熱帯魚・クマノミ（6面全体）',counts],
   ['lure','検出台の回遊ポイントを手前へ（視差あり）',[['オフ',0],['オン',1]]],
-  ['surface','水面の高さ（画面中心から上）',[['上端 13.4 cm',134],['14 cm',140],['17.5 cm',175],['22.5 cm',225]]],
+  ['surface','水面の高さ（画面中心から上）',[['14 cm',140],['17.5 cm',175],['22.5 cm',225]]],
   ['bottom','海底の位置（画面中心から下）',[['11.5 cm',115],['13.5 cm',135],['16 cm',160]]],
   ['tank','水槽の奥行き',[['1.8 m',1800],['2.8 m',2800],['3.8 m',3800]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
@@ -470,11 +475,38 @@ function drawPlan(data){
    '参加 '+(m.members.join('・')||'なし')+'　最大視線ずれ '+Math.round(m.error*1000)+' mm　信頼度 '+confidence;
 }
 function distance(size){return Math.round(8/(size*Math.tan(Math.PI/6)))}
+function setEyeOffset(mm){
+ sendWater({cmd:'aquarium.set',key:'eyeOffset',value:Math.max(-600,Math.min(400,Math.round(mm)))});
+}
+const centerView=document.getElementById('eyeCenter');
+document.getElementById('eyeDown').onclick=()=>setEyeOffset((state.aquarium.eyeOffset||0)-20);
+document.getElementById('eyeUp').onclick=()=>setEyeOffset((state.aquarium.eyeOffset||0)+20);
+document.getElementById('eyeReset').onclick=()=>setEyeOffset(0);
+// Same tilted window as projectGlass. Project the far waterline in mm.
+function seaEstimate(w,eye,p){
+ const a=(w['tilt'+p]||0)*Math.PI/180,D=w.tank,S=w.surface;
+ const physical=155-eye[1]*w.spacing,offset=w.eyeOffset||0;
+ const E=(physical*w.gain+offset)*eye[3];
+ const Z=2000+(Math.max(380,Math.min(5000,138.564/Math.max(.001,eye[2])))-2000)*eye[3];
+ const h=(E*D+Z*S)/((Z+D)*Math.cos(a)-(S-E)*Math.sin(a));
+ const limit=133.875*Math.cos(a)-(S-133.875*Math.cos(a))*(Z+133.875*Math.sin(a))/(D-133.875*Math.sin(a));
+ return {physical,E,limit,offset,percent:Math.min(100,Math.max(0,50-100*h/267.75))};
+}
 function showDebug(data){
  drawPlan(data);
  ctx.clearRect(0,0,900,770);
  const {faces={},stats={},owner,eye,camera}=data||{};
  const p=chosen||owner||1,face=faces[p];
+ const info=document.getElementById('seaInfo'),settings=state?.aquarium;
+ centerView.disabled=!(camera&&faces[owner]&&eye?.[3]>.95&&settings);
+ info.textContent='診断データ待ち';
+ if(eye&&settings){
+   const {physical,E,limit,offset,percent}=seaEstimate(settings,eye,p);
+   const cm=x=>(x/10).toFixed(1)+' cm';
+   info.textContent=p+'台目　液晶中心基準　'+(eye[3]>.95?'推定目線 '+cm(physical):'追従待ち')+
+     '　補正 '+cm(offset)+'　仮想目線 '+cm(E)+'　水面が見える上限 '+cm(limit)+'　水面 '+percent.toFixed(1)+'%';
+   centerView.onclick=()=>setEyeOffset(-physical*settings.gain);
+ }
  cards.forEach((btn,i)=>{
    const k=i+1,m=stats[k],f=faces[k];
    btn.dataset.owner=String(k===owner);

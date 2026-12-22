@@ -76,7 +76,7 @@ for(const speed of [.6,1,1.4]){
    if(prev)for(const p of next){
      const delta=(p.x-prev[p.i].x)*p.dir;
      const travel=delta< -span/2?delta+span+.4:delta;
-     assert(travel>0&&travel<.1,'direction '+[speed,seconds,p.i,travel]);
+     assert(Math.abs(travel)<.1&&(travel>=0||prev[p.i].dir!==p.dir),'direction '+[speed,seconds,p.i,travel]);
    }
    prev=next;
  }
@@ -100,7 +100,7 @@ for(const n of [0,1,2,3,4,5]){
     project(p,eye,[0,1,2.8/.26775,.504]);
     if(!last||Math.abs(p.x-target)>.89)continue;
     const step=(p.x-last[p.i].x)*p.dir;
-    moves++; if(step<0)rev++;dxMax=Math.min(dxMax,step);
+    moves++; if(step<0&&Math.abs(p.yaw)<.95&&p.dir===last[p.i].dir)rev++;dxMax=Math.min(dxMax,step);
   }
   last=f;
  }
@@ -108,3 +108,43 @@ for(const n of [0,1,2,3,4,5]){
 }
 }
 console.log('Six projected waypoint passes at 2 m OK');
+// Observe an actual pair of schools, including changes in formation.
+water.fish=15;water.tropical=0;water.speed=1;
+let apart=false,together=0,split=false,left=false,right=false,late=false,rush=false,prev;
+for(let j=0;j<1200;j++){
+ const f=school(200+j*.1,Infinity);
+ const [a,b]=f,tail=f[10];
+ const gap=dx(a,b);
+ if(gap>1.4)apart=true;
+ if(apart&&gap<.25&&Math.abs(a.depth-b.depth)<.16&&a.dir===b.dir)together++;
+ if(together>=20&&gap>1.4)split=true;
+ const group=[a,f[3],tail];
+ if(group.every(p=>p.dir<0))left=true;
+ if(group.every(p=>p.dir>0))right=true;
+ if(a.dir!==tail.dir)late=true;
+ if(prev&&late&&a.dir===tail.dir&&dx(tail,prev[10])>dx(a,prev[0])+.009&&
+    dx(tail,a)<dx(prev[10],prev[0]))rush=true;
+ prev=f;
+}
+assert(split&&left&&right&&rush,JSON.stringify({split,left,right,late,rush}));
+console.log('Join, split, collective turns and delayed catch-up OK');
+
+// Compare the remote readout against the actual off-axis projection.
+const ui=require('node:fs').readFileSync(__dirname+'/../lan-kit/aquarium-control.html','utf8');
+const estimate=new Function(ui.slice(ui.indexOf('function seaEstimate'),ui.indexOf('function showDebug'))+';return seaEstimate')();
+const {observer,glassGeometry,projectGlass}=new Function('span','water','const cos=Math.cos;'+projection+
+ ';return {observer,glassGeometry,projectGlass}')(span,water);
+Object.assign(water,{spacing:528,gain:1,tank:2800,surface:175});
+const head=[3,0,.069282,1];
+const normal=estimate(water,head,1);
+assert(Math.abs(normal.limit-104.5)<.1&&normal.percent===0);
+water.eyeOffset=-155;
+assert(estimate(water,head,1).percent>22);
+for(const tilt1 of [-15,0,8.5,25])for(const surface of [140,175,225])for(const strength of [0,.5,1]){
+ Object.assign(water,{tilt1,surface});
+ head[3]=strength;
+ const screen=glassGeometry(1);
+ const [,y]=projectGlass(0,.5-surface/267.75,screen[2],observer(head),screen);
+ assert(Math.abs(estimate(water,head,1).percent-100*Math.max(0,y))<1e-8);
+}
+console.log('Waterline, window tilt and tracking fade OK');

@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.8',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.9',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -512,10 +512,10 @@ void main(){
  spine+=z*vec2(-sin(b),cos(b));
  y*=1.+.47*tropical;
  spine.x*=1.-.11*tropical;
- float c=sqrt(max(0.,1.-yaw*yaw));
+ float c=face*sqrt(max(0.,1.-yaw*yaw));
  float facing=c*cos(b)-yaw*sin(b);
  shine*=.75+.25*abs(facing);
- gl_Position=project(vec2(face*(c*spine.x-yaw*spine.y),y));
+ gl_Position=project(vec2(c*spine.x-yaw*spine.y,y));
  gl_Position.z=-.75*(yaw*spine.x+c*spine.y);
 }`,`
 uniform sampler2D tex;
@@ -689,7 +689,7 @@ function escapePose(i,age,runs){
  const a=Math.min(1,elapsed/.94),b=Math.min(1,Math.max(0,(elapsed-1.4)/6.4));
  const fan=a*a*(3-2*a)*(1-b*b*(3-2*b));
  const slope=6*a*(1-a)/.94*(1-b*b*(3-2*b))-a*a*(3-2*a)*6*b*(1-b)/6.4;
- return {extra:(runs+progress)*(.92+.055*(g%5)),beat:3*TAU*progress,
+ return {extra:(runs+progress)*(.92+.055*(Math.floor(g/2)%5)),beat:3*TAU*progress,
          effort:Math.min(1,12*u*v**4),fan,slope};
 }
 function warningGlow(age,i){
@@ -720,32 +720,59 @@ function routeAt(x,g,visits,burst){
  return {y:a.y+(b.y-a.y)*mix,z:a.z+(b.z-a.z)*mix,
          dy:(b.y-a.y)*s,dz:(b.z-a.z)*s,rate:a.rate+(b.rate-a.rate)*mix};
 }
+// Paired schools share a winding route. A smooth gap closes to a plateau
+// (several seconds travelling together), then opens on separate depth lanes.
+// Absolute time keeps turns and reunions independent of each panel's FPS.
+function shoalTrack(pair,side,t){
+ const w=TAU/(47+pair*13%29),q=w*t+pair*2.73+.37*sin(.031*t+pair);
+ const a=Math.max(0,(cos(q)+.79)/1.79);
+ const split=a*a*(3-2*a);
+ const freq=TAU/(30+pair*7%21);
+ const arc=freq*t+pair*1.83+.46*sin(.081*t+pair);
+ const arcRate=freq+.46*.081*cos(.081*t+pair);
+ const gap=side*(1.05+.12*(pair%4));
+ const splitRate=-6*a*(1-a)*sin(q)*(w+.37*.031*cos(.031*t+pair))/1.79;
+ const cruise=.092+.008*(pair%5);
+ const x=t*cruise+1.29*sin(arc)+.24*sin(.45*arc+pair)
+         +side*.082+gap*split;
+ const velocity=cruise+arcRate*(1.29*cos(arc)+.108*cos(.45*arc+pair))+gap*splitRate;
+ return {x,split,velocity};
+}
 function fishPose(i,t,age=Infinity,visits){
  const burst=escapePose(i,age,water.runs||0);
- const g=routes[i],slot=slots[i],dir=g%2?-1:1,period=81+g%5*7+(i>=50?19:0)+Math.floor(g/5)*1.7,cycle=4.7+.38*(g%5);
- const u=TAU*mod(t/cycle+g*.37,1)-1.1;
- const surge=1.5*sin(u)+.3*sin(2*u)+sin(3*u)/30;
- const travel=mod(t,period)+.42*cycle/TAU*surge;
- // Slowly open the formation, with a different phase for each route.
- const tide=t*(.118+.009*(g%5))+g*2.4;
- const loose=.5+.5*sin(tide);
+ const g=routes[i],slot=slots[i],pair=Math.floor(g/2),side=g%2?-1:1;
+ const heading=pair%2?-1:1,pace=water.speed||1;
  const lane=slot===0?0:slot===1?-1:1;
- const lag=slot*(.215+.28*loose)+.024*sin(t*.25+i*4);
- const x=mod(.69+g*4.79+dir*(travel/period*(span+.4)+burst.extra-lag),span+.4)-.2;
- const effort=Math.max(burst.effort,(.5+.5*cos(u+.48+.32*slot))**3);
- const phase=mod(7.6*t+i+burst.beat+4.55*cycle/TAU*surge,TAU);
+ // A slow loss of ground followed by a short catch-up. Delayed followers
+ // carry on past the leader's turn before swinging back into formation.
+ const u=t*(.91+.083*(i%7))+i*2.41;
+ const q=t*(.19+.011*(i%11))+i*3.17;
+ const pulse=.5+.5*sin(q-.63*sin(q));
+ const lag=slot*(.65+1.32*pulse)+.105*sin(u);
+ const lagRate=slot*.66*cos(q-.63*sin(q))*(1-.63*cos(q))*(.19+.011*(i%11))
+              +.105*cos(u)*(.91+.083*(i%7));
+ const now=shoalTrack(pair,side,t-lag);
+ const vx=now.velocity*(1-lagRate);
+ const kick=burst.effort*2.5*(.92+.055*(pair%5))/(2.1+slot*.74+.08*(g%5));
+ const speed=heading*(vx*pace+kick),dir=speed<0?-1:1;
+ const x=mod(.69+pair*4.79+heading*(now.x+burst.extra-.084*slot),span+.4)-.2;
+ const loose=.5+.5*sin(t*(.118+.009*(g%5))+g*2.4);
+ const effort=Math.max(burst.effort,Math.min(1,Math.abs(vx)*1.65+.31*(.5-.5*cos(u))**3));
+ const phase=mod(8.6*t+i+burst.beat-1.34*sin(u)-2.5*lag,TAU);
  const path=routeAt(x,g,visits,burst);
- const speed=(water.speed||1)*((span+.4)/period*(1+.42*(1.5*cos(u)+.6*cos(2*u)+.1*cos(3*u)))
-           -slot*.14*(.118+.009*(g%5))*cos(tide)-.006*cos(t*.25+i*4))
-           +burst.effort*2.5*(.92+.055*(g%5))/(2.1+slot*.74+.08*(g%5));
- const side=g%2?-1:1;
- const lift=side*(lane||.39);
- const away=slot===0?-1:slot===1?.6:1;
+ if(now.split<1){
+   const partner=routeAt(x,g^1,visits,burst);
+   const join=.5*(1-now.split);
+   for(const key of ['y','z','dy','dz','rate'])path[key]+=join*(partner[key]-path[key]);
+ }
+ const lift=side*(lane||.39),away=slot===0?-1:slot===1?.6:1;
  const drift=t*.23+i*2.7;
- const depth=path.z+.048*sin(drift)+lane*(.025+.04*loose);
- // The velocity tangent includes movement of the waypoint itself.
- const dz=path.dz*dir*speed+path.rate+.01104*cos(drift)*(water.speed||1);
- const yaw=-.83*dz/Math.hypot(speed,dz);
+ const depth=path.z+.048*sin(drift)+lane*(.025+.04*loose)+side*.023;
+ // Ease through a head-on pose at each reversal, including alarm turns.
+ const turn=1/(1+(speed/.065)**2);
+ const dz=path.dz*speed+path.rate+.01104*cos(drift)*pace+.32*away*burst.slope;
+ const bend=(1-turn)*dz+turn*side*.061;
+ const yaw=-bend/Math.hypot(speed,bend);
  const y=path.y+.012*sin(u)+.024*sin(t*.54+i)+side*lane*(.055+.075*loose);
  const angle=Math.atan(path.dy*dir)+.068*cos(u)+.075*cos(t*.54+i);
  return {i,x,y,dir,phase,angle,effort,depth,yaw,lift,away,burst,
@@ -781,8 +808,7 @@ function school(t,age,visits){
    const scale=1/(1+2.25*p.depth);
    p.r=(.113+.012*(i%5))*scale;
    p.y=.48+(p.y-.48+.074*Math.tanh(p.dy/.074))*(.38+.62*scale)+.182*lift*burst.fan;
-   p.yaw=Math.max(-.92,Math.min(.92,p.yaw-.32*away*burst.slope));
-   p.angle=p.dir*(p.angle+.12*Math.tanh(p.turn/.12)+.31*lift*burst.slope);
+   p.angle=p.dir*Math.sqrt(Math.max(0,1-p.yaw*p.yaw))*(p.angle+.12*Math.tanh(p.turn/.12)+.31*lift*burst.slope);
  }
  return fish.sort((a,b)=>a.i-b.i);
 }
@@ -809,7 +835,7 @@ function observer(head){
  const pitch=(water.spacing||528)*.001/glassH;
  const gain=head[3]*(water.gain||1);
  return [span*.5+(head[0]-3)*pitch*gain,
-         .5+(-.155/glassH+head[1]*pitch)*gain,
+         .5+(-.155/glassH+head[1]*pitch)*gain-(water.eyeOffset||0)*.001/glassH*head[3],
          (2+(z-2)*head[3])/glassH,span*.5];
 }
 // Keep the authored composition at the reference distance of 2 m.

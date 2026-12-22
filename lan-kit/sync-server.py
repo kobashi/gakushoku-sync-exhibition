@@ -666,7 +666,8 @@ WATER_OPTIONS = {
     "fish": (5, 2, 0, 10, 15, 25, 35, 50),
     "tropical": (0, 2, 5, 10, 15, 25, 35, 50),
     "lure": (1, 0),
-    "surface": (175, 134, 140, 225),
+    "surface": (175, 140, 225),
+    "eyeOffset": (0,),
     "bottom": (135, 115, 160),
     "tank": (2800, 1800, 3800),
     "sound": ("off", "normal", "sensitive"),
@@ -743,6 +744,8 @@ def sound_poll(data):
 def _valid_option(key, value):
     if key in TILT_KEYS:
         return _is_number(value) and -15 <= value <= 25
+    if key == "eyeOffset":
+        return type(value) is int and -600 <= value <= 400
     if key == "spacing":
         return type(value) is int and 450 <= value <= 800
     if key in LENS_KEYS:
@@ -830,6 +833,8 @@ def _content_load():
         name = saved["content"]
         if isinstance(saved.get("aquarium"), dict):
             for key, value in saved["aquarium"].items():
+                if key == "surface" and value == 134:  # rc.8
+                    value = 140
                 if _valid_option(key, value):
                     WATER[key] = value
         if not _content_ready(name):
