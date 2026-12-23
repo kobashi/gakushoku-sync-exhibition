@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.14',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.15',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -220,6 +220,8 @@ const noise=texture(256,256,(c,w,h)=>{
   }
   c.putImageData(img,0,0);
 },true);
+// Interpolate neighbouring noise samples so moving highlights do not step.
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
 const membrane=texture(1024,512,(c,w,h)=>{
   // Red: branching canals. Green: granular tissue. Blue: marginal ring.
   c.lineCap='round';
@@ -268,13 +270,15 @@ const organs=texture(512,512,c=>{
 const waterShader=`
 uniform sampler2D n;
 uniform vec2 flow;
-vec3 waterAt(vec2 pos){
+vec3 waterAt(vec2 pos,out float sun){
  float y=max(pos.y,0.),x=pos.x*.52+y*.14;
  float k=texture2D(n,vec2(x*.09+flow.x,flow.y)).r;
  float beam=texture2D(n,vec2(x*.31+.008*k,flow.x)).g;
  float fine=texture2D(n,vec2(x*1.37+.008*k,flow.y)).b;
  float lens=1.-abs(beam+fine-1.);
- float l=(.30+.55*k+.18*beam+.075*fine+.14*pow(lens,9.)*exp(-8.*y))*exp(-3.7*y);
+ // Sun patches modulate both the surface and the shafts below it.
+ sun=smoothstep(.14,.85,.76*k+.24*beam);
+ float l=(.36+.59*sun+.14*beam+.06*fine+.22*sun*pow(lens,9.))*exp(-3.7*y);
  return vec3(.003,.026,.077)+vec3(.014,.38,.51)*l+vec3(.0,.045,.09)*(1.-y);
 }
 `;
@@ -292,7 +296,8 @@ void main(){
  vec2 glass=vec2(uv.x,.5+dy);
  vec2 ray=(glass-eye.xy)/max(.08,eye.z+glassZ);
  vec2 back=glass+ray*(screen.z-glassZ);
- vec3 base=waterAt(vec2(back.x*.42,uv.y));
+ float sun;
+ vec3 base=waterAt(vec2(back.x*.42,uv.y),sun);
  if(ray.y<-.0005 && glass.y>level){
    float z=glassZ+(level-glass.y)/ray.y;
    if(z<screen.z){
@@ -305,16 +310,30 @@ void main(){
      // Noise clamps in T. Keep even the nearest facets above the lower edge
      // for the full flow cycle, otherwise a single texel row streaks across Z.
      p.y+=.5;
-     vec2 swell=texture2D(n,p*.042+flow*.24).rg-.5;
-     vec2 q=p+vec2(.038,.048)*swell;
-     vec2 facet=texture2D(n,q*vec2(.16,.31)-flow*.41).gb-.5;
-     float sun=texture2D(n,q*.029-flow*.17).b;
-     float ripple=texture2D(n,q*vec2(.37,.58)+facet*.025+flow*.52).r;
-     float gleam=1.-smoothstep(.015,.14,abs(facet.y+.52*swell.x+.27*(ripple-.5)));
-     float veil=1.-smoothstep(.56,1.,z/screen.z);
-     vec3 reflection=vec3(.012,.24,.34)+vec3(.19,.58,.57)*smoothstep(-.24,.34,facet.x+.7*swell.y+.33*ripple)
-                     +vec3(.78,.85,.82)*gleam*sun*(.34+.8*ripple);
-     base=mix(base,reflection,(.36+.48*sun)*veil);
+     // Broad swells and capillary waves travel in different directions.
+     // Suppress subpixel ripples near the back wall before computing normals.
+     float farMix=smoothstep(.23,1.,z/screen.z);
+     vec2 swell=texture2D(n,p*vec2(.025,.038)+flow*.24).rg-.5;
+     vec2 q=p+vec2(.042,.057)*swell;
+     vec2 facet=texture2D(n,q*vec2(.105,.215)+vec2(0.,.06)-flow*.31,.35+farMix).gb-.5;
+     vec2 ripple=texture2D(n,q*vec2(.28,.49)+facet*.018+flow.yx*.52,.65+farMix).rg-.5;
+     vec2 slope=.46*swell+.75*facet+.28*(1.-farMix)*ripple;
+     vec3 normal=normalize(vec3(slope.x,-1.,slope.y));
+     vec3 incident=normalize(vec3(ray,1.));
+     vec3 reflected=reflect(incident,normal);
+     // Water to air: no transmission below the critical cosine (~0.661).
+     // Approximate the reflected water column with a directional gradient.
+     float mu=max(0.,dot(incident,normal));
+     float airCos=sqrt(max(0.,1.-1.333*1.333*(1.-mu*mu)));
+     float transmission=.98*(1.-pow(1.-airCos,5.));
+     float sheen=1.-smoothstep(.02,.37,abs(reflected.y-.12));
+     float glint=sheen*sheen*sheen;
+     vec3 deep=vec3(.008,.112,.19)+base*.37;
+     vec3 silver=vec3(.055,.39,.49)+vec3(.49,.64,.63)*glint;
+     vec3 reflection=mix(deep,silver,clamp(sheen*(.34+.85*sun),0.,1.));
+     vec3 sky=vec3(.56,.88,.97)*(.65+.48*sun);
+     float veil=1.-smoothstep(.38,1.,z/screen.z);
+     base=mix(base,mix(reflection,sky,transmission),.89*veil);
    }
  }else if(ray.y>.0005){
    float z=glassZ+(.5+screen.w-glass.y)/ray.y;
@@ -384,7 +403,8 @@ void main(){
    vec3 organ=texture2D(innerMap,lens.zw,2.*depthFade).rgb*(1.-haze);
    col+=organ*glow*(tint*.099+vec3(.086,.027,.021))*(1.-edge);
    alpha=(.19+.15*edge)*(1.-.85*haze);
-   col+=alpha*light*waterAt(lens.xy);
+   float sun;
+   col+=alpha*light*waterAt(lens.xy,sun);
  }
  gl_FragColor=vec4(col,alpha);
 }`);
