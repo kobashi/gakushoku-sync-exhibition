@@ -128,7 +128,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.16',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.17',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -1253,8 +1253,10 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  const eye=observer(head),screen=glassGeometry(panel);
  if(interaction==='1'&&fixed===null&&!overview){
    if(!followEye)followEye=cameraMotion();
+   const target=window.logViewActive?[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100]:null;
    followEye(eye,performance.now(),water.motion==='euro'?(water.euroTune?.[12]||40)*.001:0);
-   if(cameraDebug)window.drawnEye=[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100];
+   if(cameraDebug||target)window.drawnEye=[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100];
+   if(target)window.logViewFrame(target,window.drawnEye);
  }
  // Wrap only periodic arguments before passing time to GLSL.
  const light=palettes[water.scene];
@@ -1378,7 +1380,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=12';
+ tracker.src='head/view.js?v=13';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
  scanner.src='head/zoom.js?v=3';

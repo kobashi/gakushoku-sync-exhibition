@@ -67,6 +67,15 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <summary>デバッグモード　視点・6台の負荷</summary>
 <p>緑枠は採用中のカメラ。各台をタップすると、その台の検出位置を拡大表示します。</p>
 <div id="stations"></div>
+<details id="jitterLog"><summary>ジッター解析ログ　6台一括</summary>
+<p>視差ありで開始し、この画面を開いたままにしてください。最大60秒で自動停止します。揺れを感じたら「ここに印」を押してください。</p>
+<div class="grid">
+<button id="jStart">記録開始</button><button id="jMark" disabled>ここに印</button><button id="jStop" disabled>停止</button>
+</div>
+<output id="jStatus" role="status">待機中</output>
+<div class="grid pair"><button id="jSave" disabled>JSONを保存</button><button id="jClear" disabled>記録を消去</button></div>
+<p>画像・音声は含みません。位置・時刻・設定・処理時間を記録します。停止後にJSONを保存してください。再読み込みやページを閉じると未保存の記録は失われます。</p>
+</details>
 <details id="curves"><summary>視点の揺れ　直近5秒</summary>
 <p>台を選択すると最終描画を比較できます。静止して5秒待ち、各軸の最大値と最小値の差を確認します。</p>
 <p><span style="color:#e2ebfc">━ 入力</span>　<span style="color:#ffbc72">━ 補正</span>　<span style="color:#63ecd5">━ 最終描画</span></p>
@@ -166,7 +175,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <details><summary>設定の初期化</summary><button id="waterReset" class="auto">漂光の設定を初期値に戻す</button></details>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.16</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.17</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -300,6 +309,8 @@ function renderPanel(s,busy){
   const active=s&&s.aquarium&&['aquarium','aquarium-camera'].includes(s.content);
   inactive.hidden=!s||!!active;
   cam.hidden=waterPanel.hidden=!active;
+  if(s&&s.content!=='aquarium-camera')endLog('視差終了で停止');
+  updateRecording();
   configureDebug(active);
   if(!active)return;
   for(const btn of cam.querySelectorAll('button')){
@@ -712,20 +723,108 @@ function showDebug(data){
  output.textContent=!camera?'「視差あり」で追跡を開始':owner?
    '共有距離 約'+distance(eye[2])+' cm　位置 '+eye[0].toFixed(2)+' 台分　追従率 '+Math.round(eye[3]*100)+'%':'顔の検出を待っています';
 }
+// Incremental batches use the existing diagnostics cadence. Only this tab
+// accumulates a recording. No automatic upload or persistent browser storage.
+let recording=null,stopTimer;
+function updateRecording(){
+ const r=recording,active=!!r?.active;
+ field('jStart').disabled=active||!!r?.rows.length||state?.content!=='aquarium-camera';
+ field('jMark').disabled=!active||!r.last;
+ field('jStop').disabled=!active;
+ field('jSave').disabled=active||!r?.rows.length;
+ field('jClear').disabled=active||!r;
+ const status=field('jStatus');
+ if(!r){status.textContent=state?.content==='aquarium-camera'?'待機中':'「視差あり」で記録できます';return}
+ const panels=[1,2,3,4,5,6].filter(i=>r.latest[i]&&r.last-r.latest[i]<1500);
+ const elapsed=r.first?(r.last-r.first)*.001:0;
+ status.textContent=(active?'記録中':r.reason)+'　'+elapsed.toFixed(1)+'秒　印 '+r.marks.length+'件'+
+   '　詳細受信 '+panels.length+'/6台 '+(panels.length?'（'+panels.join('・')+'）':'')+
+   (r.gaps.length?'　通信の中断あり':'')+
+   (!active&&r.rows.length?'　保存後、消去すると再記録できます。':'');
+}
+function endLog(reason){
+ if(!recording?.active)return;
+ clearTimeout(stopTimer);
+ recording.active=false;
+ recording.reason=reason;
+ updateRecording();
+}
+field('jStart').onclick=()=>{
+ recording={active:true,after:null,first:null,last:null,rows:[],latest:{},marks:[],settings:[],stats:[],gaps:[]};
+ stopTimer=setTimeout(()=>endLog('60秒で自動停止'),60000);
+ updateRecording();
+ pollDebug();
+};
+field('jStop').onclick=()=>endLog('停止');
+field('jClear').onclick=()=>{recording=null;updateRecording()};
+field('jMark').onclick=()=>{
+ const r=recording;
+ r.marks.push({at:Math.round(r.last+performance.now()-r.received),selected:chosen||null});
+ updateRecording();
+};
+function collectLog(r,data){
+ if(!r.active||r!==recording)return;
+ const j=data.jitter;
+ if(!j){endLog('視差とサーバの版を確認してください');return}
+ if(j.gap||j.at<r.last)r.gaps.push({at:j.at,after:r.after});
+ r.after=j.cursor;
+ r.first??=j.at;r.last=j.at;r.received=performance.now();
+ if(JSON.stringify(j.settings)!==r.settingsKey){
+   r.settingsKey=JSON.stringify(j.settings);
+   r.settings.push({at:j.at,value:j.settings});
+ }
+ if(!r.stats.length||j.at-r.stats.at(-1).at>=950)r.stats.push({at:j.at,panels:data.stats});
+ for(const row of j.rows){
+   if(row.detail)r.latest[row.panel]=row.at;
+   r.rows.push(row);
+ }
+ updateRecording();
+}
+field('jSave').onclick=()=>{
+ const {first,last,reason,marks,stats,settings,gaps,rows}=recording;
+ const schema={
+   time:'at, capture, fusionAt and marks: server epoch ms. marks are approximate. seq repeats on cached observations.',
+   positions:'faceCm, triangulatedCm, inputCm, filteredCm: XYZ in cm from camera row, +right/down/toward viewer. triangulated before Kalman, input after local processing/fusion. strength separate.',
+   box:'post-local [x,y,w,h] normalized to full image, horizontal sign corrected',
+   clock:['panelSendMonotonicMs','estimatedServerMs','syncRttMs','horizontalSign'],
+   frames:['panelMonotonicMs','targetX','targetY','targetZ','renderX','renderY','renderZ'],
+   frameUnits:'cm from LCD centre, +right/down/toward viewer, including gain, eye offset and strength',
+   checks:['panelCaptureMonotonicMs','captureServerMs','inferenceMs','phase','wideProbe','cropX','cropY','cropW','cropH','candidates','confirmed','euro','candidateX','candidateY','candidateW','candidateH'],
+   candidate:'selected candidate before median/smoothing, normalized full image, before mirror; absent during loss/unconfirmed search',
+   phases:['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'],
+   batches:'detail.clock[0] anchors local frame/check times per panel. No clock sync if estimatedServerMs is null. Up to 12 frames and 4 checks per poll.'
+ };
+ const content={format:'aquarium-jitter/1',version:'3.9.0-rc.17',first,last,reason,marks,settings,stats,gaps,schema,rows};
+ const url=URL.createObjectURL(new Blob([JSON.stringify(content)],{type:'application/json'}));
+ const link=document.createElement('a');
+ link.href=url;link.download='aquarium-jitter-'+first+'.json';
+ document.body.append(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)endLog('画面非表示で停止')});
+field('jitterLog').ontoggle=e=>{if(!e.target.open)endLog('停止');updateRecording()};
 async function pollDebug(){
  if(reading||!diag.open||diagnostics.hidden||document.hidden)return;
  reading=true;
+ const log=recording?.active?recording:null;
  try{
    const trace=field('curves').open&&state?.aquarium?.euroTune?'?trace='+(chosen||0):'';
-   const res=await fetch('/aquarium-debug'+trace,{cache:'no-store',signal:AbortSignal.timeout(1500)});
+   const opts={cache:'no-store',signal:AbortSignal.timeout(1500)};
+   if(log)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({after:log.after,trace:chosen||0})});
+   const res=await fetch(log?'/aquarium-jitter':'/aquarium-debug'+trace,opts);
+   if(log&&res.status===404)endLog('同期サーバの更新が必要です');
    if(!res.ok)throw Error();
    const data=await res.json();
+   if(log)collectLog(log,data);
    if(diag.open)showDebug(lastDiag=data);
- }catch{showDebug(lastDiag=null);output.textContent='診断通信エラー。サーバの更新を確認してください。'}
+ }catch{
+   if(log?.active){log.gaps.push({after:log.after});updateRecording()}
+   showDebug(lastDiag=null);output.textContent='診断通信エラー。サーバの更新を確認してください。'}
  finally{reading=false}
 }
 document.getElementById('previewPanel').ontoggle=e=>{if(!e.target.open)stopPreview()};
-diag.ontoggle=()=>{if(!diag.open)stopPreview();showDebug(lastDiag=null);if(diag.open)pollDebug()};
+diag.ontoggle=()=>{if(!diag.open){endLog("停止");stopPreview()}showDebug(lastDiag=null);if(diag.open)pollDebug()};
 setInterval(pollDebug,250);
 </script>
 <script src="/remote.js"></script>

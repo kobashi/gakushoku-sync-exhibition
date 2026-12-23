@@ -483,6 +483,61 @@ class Selection(unittest.TestCase):
         self.select('christmas')
         self.assertFalse(cal)
 
+    def test_jitter_log_opt_in_six_panels_and_expiry(self):
+        self.select('aquarium-camera')
+        def send(path, data, code=200):
+            req = Request(path, data)
+            self.server['handle_post'](req)
+            self.assertEqual(req.code, code)
+            return json.loads(req.wfile.getvalue())
+        def pull(after):
+            return send('/aquarium-jitter', dict(after=after, trace=0))['jitter']
+        detail = dict(frames=[[100.1, 1, 0, 201, .9, 0, 200]],
+                      checks=[[90, 999990, 4, 3, 0, .1, .2, .5, .5, 1, 1, 0, .4, .45, .08, .13]],
+                      clock=[[104, 1000004, 5.3, -1]])
+        def pose(i):
+            return send('/aquarium-view', dict(panel=i, seq=12, face=[.1, 0, .07], detail=detail))
+        with patch('time.time', return_value=1000):
+            self.server['aquarium_debug']()
+            self.assertNotIn('jitter',pose(1))
+            first = pull(None)
+            self.assertEqual(first['rows'], [])
+            for i in range(1,7):
+                self.assertTrue(pose(i)['jitter'])
+            batch = pull(first['cursor'])
+            self.assertFalse(batch['gap'])
+            self.assertEqual([r['panel'] for r in batch['rows']], list(range(1,7)))
+            self.assertEqual(batch['rows'][2]['detail'], detail)
+            self.assertEqual(batch['rows'][2]['source'], 1)
+            self.assertEqual(pull(batch['cursor'])['rows'], [])
+            self.assertNotIn('jitter',self.server['aquarium_debug']())
+            self.assertNotIn('jitter',self.server['ctl_snapshot']())
+            self.assertNotIn('frames',(self.kit/'content.json').read_text())
+        with patch('time.time',return_value=1003):
+            self.assertNotIn('jitter',pose(3))
+            self.assertEqual(pull(None)['rows'],[])
+            pose(1)
+            self.select('christmas')
+            self.assertFalse(self.server['JITTER'].rows)
+
+    def test_jitter_log_validation_and_overflow(self):
+        self.select('aquarium-camera')
+        for path, body in [('/aquarium-view',dict(panel=1,face=None,detail={'image':'no'})),
+                           ('/aquarium-view',dict(panel=1,face=None,detail=dict(frames=[[0]*7]*13,checks=[],clock=[]))),
+                           ('/aquarium-jitter',dict(after=-1,trace=1)),
+                           ('/aquarium-jitter',dict(after=None,trace=7))]:
+            req = Request(path,body)
+            self.server['handle_post'](req)
+            self.assertEqual(req.code,400)
+        relay=self.server['JITTER']
+        relay.pull(1000,None)
+        for i in range(190):
+            self.server['VIEW'].update(1000+i,1,None)
+            relay.observe(1000+i,1,None,None,None,None,None)
+        batch=relay.pull(1200,0)
+        self.assertTrue(batch['gap'])
+        self.assertEqual(len(batch['rows']),180)
+
     def test_euro_controls_and_trace(self):
         self.select('aquarium-camera')
         cmd = self.server['ctl_command']

@@ -56,6 +56,7 @@ http の /time は mixed-content 規制で読めないため、LAN 同期を使�
 from __future__ import print_function
 
 import json
+from collections import deque
 import math
 import os
 import random
@@ -885,6 +886,7 @@ def _select_content(name, switch=False, camera_only=False):
             with VIEW_LOCK:
                 VIEW.__init__()
                 METRICS.clear()
+                JITTER.reset()
                 CAL.clear()
             WATCHDOG_EPOCH = int(time.time()*1000)
         CONTENT, CAMERA_PREF = name, camera
@@ -1583,6 +1585,7 @@ class Viewpoint(object):
             self.challenger = None
         film = WATER["motion"] in ("film", "euro")
         multi = self.multi.target(now, self.owner, self.seen)
+        self.input_source = None
         if self.owner in self.seen or (film and multi and self.seen):
             if self.owner in self.seen:
                 self.last, target = self.seen[self.owner]
@@ -1595,6 +1598,7 @@ class Viewpoint(object):
                 self.eye[:3] = target
                 self.velocity = [0., 0., 0.]
                 self.source = None
+            self.input_source = "multi" if multi else self.owner
             self.raw = eye_cm(target)
             if euro:
                 at = self.multi.at if multi else self.samples[self.owner][1]
@@ -1643,6 +1647,87 @@ DEBUG_UNTIL = 0
 METRICS = {}
 CAMERA_STATES = ("off", "starting", "ready", "yunet", "pico", "insecure", "unavailable",
                  "denied", "busy", "disconnected", "detector", "error", "missing")
+
+
+class JitterRelay(object):
+    # VIEW_LOCK protects this short retransmission queue. The remote owns the log.
+    def __init__(self):
+        self.serial = 0
+        self.rows = deque(maxlen=180)
+        self.reset()
+
+    def reset(self):
+        self.until = 0
+        self.rows.clear()
+
+    def pull(self, now, after):
+        if now >= self.until:
+            self.reset()
+        self.until = now+2000
+        if after is None:
+            after = self.serial
+        rows = [row for row in self.rows if row["id"] > after]
+        return dict(cursor=self.serial, rows=rows, gap=self.serial-after != len(rows),
+                    at=now, settings=dict(WATER))
+
+    def observe(self, now, panel, seq, stamp, face, box, payload):
+        if now >= self.until or CONTENT != "aquarium-camera":
+            if self.until:
+                self.reset()
+            return False
+        self.serial += 1
+        multi = VIEW.multi
+        source = VIEW.input_source
+        self.rows.append(dict(id=self.serial, at=now, panel=panel, seq=seq, capture=stamp,
+                              faceCm=eye_cm(face) if face else None, box=box,
+                              owner=VIEW.owner, source=source,
+                              members=multi.members if source == "multi" else [],
+                              fusionAt=multi.at if source == "multi" else None,
+                              errorM=multi.error if source == "multi" else None,
+                              triangulatedCm=([100*multi.measurement[0], -100*multi.measurement[1],
+                                               100*multi.measurement[2]] if source == "multi" else None),
+                              inputCm=VIEW.raw if source else None,
+                              filteredCm=eye_cm(VIEW.eye) if VIEW.eye[2] else None,
+                              strength=VIEW.eye[3], pendingJump=bool(VIEW.jump),
+                              mode=WATER["motion"], calibration=bool(CAL), detail=payload))
+        return True
+
+
+JITTER = JitterRelay()
+
+
+def handle_jitter(handler):
+    try:
+        size = int(handler.headers.get("Content-Length") or 0)
+        if not 0 < size <= 128:
+            raise ValueError()
+        data = json.loads(handler.rfile.read(size).decode("utf-8"))
+        after, trace = data["after"], data["trace"]
+        if (type(trace) is not int or not 0 <= trace <= 6 or
+                (after is not None and (type(after) not in int_types or not 0 <= after <= 2**53))):
+            raise ValueError()
+    except (TypeError, ValueError, KeyError):
+        return _send_json(handler, 400, {"error": "bad log request"})
+    snap = aquarium_debug(trace)
+    with VIEW_LOCK:
+        if snap["camera"] and CONTENT == "aquarium-camera":
+            snap["jitter"] = JITTER.pull(int(time.time()*1000), after)
+    _send_json(handler, 200, snap)
+
+
+def valid_jitter_detail(data):
+    # Only fixed-size numeric tuples. No pixels, landmarks, text or arbitrary fields.
+    if not isinstance(data, dict) or set(data) != {"frames", "checks", "clock"}:
+        return False
+    for key, width, limit in (("frames", 7, 12), ("checks", 16, 4), ("clock", 4, 1)):
+        rows = data[key]
+        if not isinstance(rows, list) or len(rows) > limit:
+            return False
+        for row in rows:
+            if (not isinstance(row, list) or len(row) != width or
+                    not all(v is None or (_is_number(v) and -2**53 <= v <= 2**53) for v in row)):
+                return False
+    return True
 
 
 def aquarium_debug(trace=None):
@@ -1724,10 +1809,13 @@ def handle_metrics(handler):
 def handle_view(handler):
     try:
         length = int(handler.headers.get("Content-Length") or 0)
-        if not 0 < length <= 512:
+        if not 0 < length <= 6144:
             raise ValueError()
         data = json.loads(handler.rfile.read(length).decode("utf-8"))
-        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect", "marker", "session", "seq", "drawn"}:
+        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect", "marker", "session", "seq", "drawn", "detail"}:
+            raise ValueError()
+        detail = data.get("detail")
+        if detail is not None and not valid_jitter_detail(detail):
             raise ValueError()
         panel, face = data["panel"], data["face"]
         seq, drawn = data.get("seq"), data.get("drawn")
@@ -1772,6 +1860,8 @@ def handle_view(handler):
                 CAL["samples"].append((now,marker))
                 CAL["samples"] = CAL["samples"][-12:]
         snap = VIEW.update(now, panel, face, box, stamp, aspect, seq)
+        if JITTER.observe(now, panel, seq, stamp, face, box, detail):
+            snap["jitter"] = True
         if now < DEBUG_UNTIL and drawn is not None:
             VIEW.record(now, panel, drawn)
         elif now >= DEBUG_UNTIL:
@@ -1782,6 +1872,8 @@ def handle_view(handler):
 
 
 def handle_post(handler):
+    if handler.path == "/aquarium-jitter":
+        return handle_jitter(handler)
     if handler.path == "/aquarium-sound":
         try:
             size = int(handler.headers.get("Content-Length") or 0)

@@ -94,6 +94,15 @@
   function trimResults(now){
     while(results.length&&now-results[0].at>5000)results.shift();
   }
+  // Keep only a bounded batch between the normal 100 ms LAN polls.
+  const loggedFrames=[],loggedChecks=[];
+  let logUntil=0;
+  window.logViewFrame=(target,final)=>{
+    const t=performance.now();
+    if(t>=logUntil)return;
+    loggedFrames.push([t,...target,...final]);
+    if(loggedFrames.length>12)loggedFrames.shift();
+  };
   let history3=[],sampleId=0;
   function near(a,b){
     return Math.hypot(a[0]-b[0],a[1]-b[1])<Math.max(.03,a[2]*.85)
@@ -111,6 +120,7 @@
     if(!stable.length)return;
     const old=current&&stable.find(a=>near(a,lock));
     const best=old&&old[2]*1.12>=stable[0][2]?old:stable[0];
+    if(region.logging)region.candidate=best;
     // Small width errors at 2 m amplify lateral jitter in the shared pose.
     if(region.euro){
       if(best===old&&region.probe)return;
@@ -194,7 +204,15 @@
         // Return to full camera coordinates before matching or correcting pitch.
         const boxes=detect<350?scan.restore(region,data):[];
         if(region.euro!==(water.motion==='euro'))return;
+        region.logging=now<logUntil;
         const confirmed=confirm(boxes);
+        if(region.logging){
+          const r=region;
+          loggedChecks.push([sent,captured||null,now-sent,phases.indexOf(r.state),+!!r.probe,
+            r.x,r.y,r.w,r.h,boxes.length,+!!confirmed,region.euro?1:0,
+            ...(r.candidate||[null,null,null,null])]);
+          if(loggedChecks.length>4)loggedChecks.shift();
+        }
         if(confirmed)sampleId=Math.round(sent*1000);
         if(auto){
           // Only use a probe to propose a closer face, not to resize a
@@ -266,11 +284,16 @@
       const box=face&&(cameraDebug||multi||euro)&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>euro?v:+v.toFixed(4)):undefined;
       const seq=extended&&face?sampleId:undefined;
       const drawn=extended&&cameraDebug?window.drawnEye:undefined;
+      const detail=begin<logUntil?{frames:loggedFrames.splice(0),checks:loggedChecks.splice(0),
+        clock:[[begin,rtt===null?null:Date.now()+offset,rtt,sign]]}:undefined;
       const res=await fetch('/aquarium-view',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({panel,face,box,seq,drawn,...cardData,...(box&&(multi||euro)&&measured?
+        body:JSON.stringify({panel,face,box,seq,drawn,detail,...cardData,...(box&&(multi||euro)&&measured?
           {stamp:measured,aspect:+(video.videoWidth/video.videoHeight).toFixed(5)}:{})}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
-      const {now,eye,hint,waypoints,calibration:mode}=await res.json();
+      const {now,eye,hint,waypoints,calibration:mode,jitter}=await res.json();
+      if(!jitter||performance.now()>=logUntil)loggedFrames.length=loggedChecks.length=0;
+      logUntil=jitter?performance.now()+750:0;
+      window.logViewActive=!!jitter;
       window.markerChart=mode?{...mode,received:performance.now()}:null;
       if(auto&&multi&&hint&&video.videoWidth&&performance.now()-begin<220){
         const [u,v,size]=hint,aspect=video.videoWidth/video.videoHeight;
@@ -281,7 +304,10 @@
       buffer.push({now,eye,received:performance.now()});
       if(buffer.length>5)buffer.shift();
       link=true;
-    }catch{link=false}
+    }catch{
+      link=false;
+      if(performance.now()>=logUntil)window.logViewActive=false;
+    }
     setTimeout(poll,Math.max(10,100-(performance.now()-begin)));
   }
   // Reconstruct the same slightly delayed server trajectory on each panel.
