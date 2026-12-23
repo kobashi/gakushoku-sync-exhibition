@@ -94,6 +94,7 @@
   function trimResults(now){
     while(results.length&&now-results[0].at>5000)results.shift();
   }
+  let history3=[],sampleId=0;
   function near(a,b){
     return Math.hypot(a[0]-b[0],a[1]-b[1])<Math.max(.03,a[2]*.85)
       && Math.abs(a[2]-b[2])<a[2]*.38;
@@ -111,7 +112,17 @@
     const old=current&&stable.find(a=>near(a,lock));
     const best=old&&old[2]*1.12>=stable[0][2]?old:stable[0];
     // Small width errors at 2 m amplify lateral jitter in the shared pose.
-    if(best===old){
+    if(region.euro){
+      if(best===old&&region.probe)return;
+      if(!old||now-observed>500)history3=[];
+      history3.push(best);
+      if(history3.length>3)history3.shift();
+      // Hold the first sample until a single outlier can be distinguished.
+      lock=history3.length<3?history3[0]:best.map((v,i)=>{
+        const a=history3[0][i],b=history3[1][i];
+        return Math.max(Math.min(a,b),Math.min(Math.max(a,b),v));
+      });
+    }else if(best===old){
       // Full-width checks can shift the same face by several pixels. A
       // different, nearer candidate can still trigger the next LOCK crop.
       if(region.probe)return;
@@ -146,8 +157,9 @@
     const height=(dy*Math.cos(pitch)-focal*Math.sin(pitch))*ratio/s-mount/(water.spacing||528);
     // Avoid flattening vertical movement above one panel pitch.
     const vertical=clamp(height,2);
-    return [clamp(lateral*ratio/s,6),vertical,
-            Math.min(1,Math.max(.01386,s*calibration*.8660254/Math.max(.2,depth)))].map(v=>+v.toFixed(4));
+    const face=[clamp(lateral*ratio/s,6),vertical,
+            Math.min(1,Math.max(.01386,s*calibration*.8660254/Math.max(.2,depth)))];
+    return region.euro?face:face.map(v=>+v.toFixed(4));
   }
   function closeCamera(){
     window.setInputPreview(false);lastCrop=region=null;probeUntil=0;config='';
@@ -164,7 +176,7 @@
         width:{ideal:hd?1280:640},height:{ideal:hd?720:480},resizeMode:{ideal:'none'},frameRate:{ideal:10,max:15}}});
       if(stopped){closeCamera();return}
       video.srcObject=stream;await video.play();
-      worker=new Worker('head/detect.js?v=4'+(requested==='pico'?'&engine=pico':''));
+      worker=new Worker('head/detect.js?v=5'+(requested==='pico'?'&engine=pico':''));
       const failure=()=>{camera='detector';closeCamera()};
       worker.onerror=failure;
       worker.onmessage=({data})=>{
@@ -181,7 +193,9 @@
         results.push({at:now,hit:detect<350&&data.length>0});
         // Return to full camera coordinates before matching or correcting pitch.
         const boxes=detect<350?scan.restore(region,data):[];
+        if(region.euro!==(water.motion==='euro'))return;
         const confirmed=confirm(boxes);
+        if(confirmed)sampleId=Math.round(sent*1000);
         if(auto){
           // Only use a probe to propose a closer face, not to resize a
           // stable crop on a transient change in the same face's width.
@@ -216,7 +230,7 @@
     stamp=video.currentTime;
     const [start,end,width]=water['roi'+panel]||[0,100,384];
     const W=video.videoWidth,H=video.videoHeight,top=start/100,fraction=(end-start)/100;
-    const w=Math.min(width,W),key=[W,H,start,end,w].join();
+    const w=Math.min(width,W),key=[W,H,start,end,w,water.motion==='euro'].join();
     if(config!==key){
       config=key;scan=new ZoomScan(hd,panel);lastCrop=null;probeUntil=0;
       previous=[];lock=null;results.length=0;
@@ -236,7 +250,8 @@
     ctx.clearRect(0,0,w,h);
     busy=true;sent=performance.now();
     captured=rtt===null?0:Math.round(Date.now()+offset);
-    worker.postMessage({rgba,w,h,preview:show},[rgba.buffer]);
+    region.euro=water.motion==='euro';
+    worker.postMessage({rgba,w,h,preview:show,euro:region.euro},[rgba.buffer]);
   }
   async function poll(){
     if(stopped)return;
@@ -247,9 +262,12 @@
       const cardData=chart?.panel===panel?{session:chart.id,marker:readCard()}:{};
       // Raw frame geometry is independent of pitch compensation and zoom.
       const multi=water.fusion==='multi';
-      const box=face&&(cameraDebug||multi)&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>+v.toFixed(4)):undefined;
+      const euro=water.motion==='euro',extended=!!water.euroTune;
+      const box=face&&(cameraDebug||multi||euro)&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>euro?v:+v.toFixed(4)):undefined;
+      const seq=extended&&face?sampleId:undefined;
+      const drawn=extended&&cameraDebug?window.drawnEye:undefined;
       const res=await fetch('/aquarium-view',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({panel,face,box,...cardData,...(box&&multi&&measured?
+        body:JSON.stringify({panel,face,box,seq,drawn,...cardData,...(box&&(multi||euro)&&measured?
           {stamp:measured,aspect:+(video.videoWidth/video.videoHeight).toFixed(5)}:{})}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
       const {now,eye,hint,waypoints,calibration:mode}=await res.json();
@@ -289,7 +307,9 @@
         if(!b.eye[3])v=a.eye[i];
       }else if(age>450)v=0;
       const blend=dt/(dt+(age>450?(i>=4?1800:420):42));
-      eye[i]+=(v-eye[i])*(i<3&&eye[3]<.01?1:blend);
+      // Synchronisation interpolation stays. Euro has its own render stage.
+      if(i<3&&typeof water!=='undefined'&&water.motion==='euro')eye[i]=v;
+      else eye[i]+=(v-eye[i])*(i<3&&eye[3]<.01?1:blend);
     }
     return eye;
   };

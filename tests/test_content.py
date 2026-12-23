@@ -483,6 +483,78 @@ class Selection(unittest.TestCase):
         self.select('christmas')
         self.assertFalse(cal)
 
+    def test_euro_controls_and_trace(self):
+        self.select('aquarium-camera')
+        cmd = self.server['ctl_command']
+        tune = self.server['ctl_snapshot']()['aquarium']['euroTune'][:]
+        for bad in (tune[:-1], [False]+tune[1:], tune[:-1]+[0], tune[:4]+[float('nan')]+tune[5:]):
+            with self.assertRaises(ValueError):
+                cmd(dict(cmd='aquarium.set',key='euroTune',value=bad))
+        tune[1] = .045
+        cmd(dict(cmd='aquarium.set',key='euroTune',value=tune))
+        cmd(dict(cmd='aquarium.set',key='motion',value='euro'))
+        self.start()
+        state = self.server['ctl_snapshot']()['aquarium']
+        self.assertEqual((state['motion'],state['euroTune']),('euro',tune))
+        self.check_pages('aquarium-camera')
+        with patch('time.time', return_value=1000):
+            debug = self.server['aquarium_debug']
+            debug()
+            for i in (2,3):
+                req = Request('/aquarium-view',dict(panel=i,face=[.1,.2,.07],seq=43,drawn=[2,3,210]))
+                self.server['handle_post'](req)
+                self.assertEqual(req.code,200)
+            self.assertFalse(debug()['traces'])
+            self.assertEqual(list(debug(2)['traces']),['2'])
+            self.assertEqual(debug(2)['traces']['2'][0][3],[2,3,210])
+            self.server["ctl_command"](dict(cmd='aquarium.set',key='motion',value='film'))
+            self.assertFalse(debug(2)['traces'])
+        self.start()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['motion'],'film')
+
+    def test_euro_new_measurements_only(self):
+        self.select('aquarium-camera')
+        self.server['ctl_command'](dict(cmd='aquarium.set',key='motion',value='euro'))
+        view = self.server['Viewpoint']()
+        for i in range(30):
+            view.update(10000+i*100,3,[3+.002*(-1)**i,0,.069282],seq=i)
+        self.assertAlmostEqual(view.eye[0],3.002)
+        eye = view.update(13000,3,[3.09,0,.069282],seq=30)['eye']
+        self.assertGreater(eye[0],3.002)
+        for i in range(1,10):
+            view.update(13000+i*100,3,[3.09,0,.069282],seq=30)
+            view.update(13000+i*100,5,None)
+            self.assertEqual(view.eye[:3],eye[:3])
+            self.assertGreater(view.eye[3],.99)
+        self.assertFalse(view.seen)
+        self.assertEqual(view.euro_at,13000)
+        for i in range(10,55):
+            view.update(13000+i*100,3,None)
+        self.assertEqual(view.eye,[3.,0.,0.,0.])
+        view.update(19000,4,[4.,0,.07],seq=40)
+        self.assertEqual(view.owner,4)
+        self.assertEqual(view.euro[0].dx,0.)
+
+    def test_euro_fused_input(self):
+        self.select('aquarium-camera')
+        self.server['ctl_command'](dict(cmd='aquarium.set',key='motion',value='euro'))
+        v = self.server['Viewpoint']()
+        for tick in range(10):
+            stamp = 10000+tick*125
+            for i in (3,4,5):
+                x,y,w = v.multi.cams[i].project([tick*.01,.12,2.1])
+                v.update(stamp+40,i,[3,0,w],[x,.5+y*1.78,w,w*2],stamp,1.78,seq=tick)
+        self.assertEqual(v.source,'multi')
+        self.assertEqual(v.euro_count,3)
+        self.assertAlmostEqual(v.raw[0],9.)
+        self.assertAlmostEqual(v.raw[2],210.)
+        self.assertLess(v.euro[0].out,9.)
+        self.assertGreater(v.euro[0].out,4.)
+        previous=v.euro_at
+        for i in range(1,7):
+            v.update(stamp+100,i,None)
+        self.assertEqual(v.euro_at,previous)
+
     def test_filming_response(self):
         import math
         self.select('aquarium-camera')

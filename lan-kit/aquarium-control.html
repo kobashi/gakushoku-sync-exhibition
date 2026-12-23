@@ -34,6 +34,11 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 </section>
 <section id="calibration" hidden>
 <details id="tracking"><summary>視差・追従・カメラ探索</summary></details>
+<details id="tuning"><summary>視点安定化　One Euro の調整</summary>
+<p>「視差・追従・カメラ探索」の「視点の追従」で新方式に切り替えます。調整はスライダーを離すと6台に保存されます。撮影向け・従来には影響しません。</p>
+<p>静止中に揺れる場合は最低周波数を下げるか不感帯を広げます。歩行に遅れる場合は β を上げます。速度の周波数を下げると速度の変化に鈍くなります。</p>
+<div id="sliders"></div><button id="defaultTune">新方式の推奨値に戻す</button>
+</details>
 <details id="markerSetup"><summary>実寸マーカーでカメラを校正</summary>
 <a href="/aquarium-debug.html#marker" target="_blank" rel="noopener">校正の手順を見る ↗</a>
 <p><a href="/head/marker-180mm.pdf" target="_blank" rel="noopener">A4マーカーを開く ↗</a>　倍率100％で印刷し、黒枠の外寸が180 mmか確認します。</p>
@@ -62,6 +67,13 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <summary>デバッグモード　視点・6台の負荷</summary>
 <p>緑枠は採用中のカメラ。各台をタップすると、その台の検出位置を拡大表示します。</p>
 <div id="stations"></div>
+<details id="curves"><summary>視点の揺れ　直近5秒</summary>
+<p>台を選択すると最終描画を比較できます。静止して5秒待ち、各軸の最大値と最小値の差を確認します。</p>
+<p><span style="color:#e2ebfc">━ 入力</span>　<span style="color:#ffbc72">━ 補正</span>　<span style="color:#63ecd5">━ 最終描画</span></p>
+<output id="curveStatus"></output>
+<div id="curveList"></div>
+<p>入力は各台の検出処理・統合後、サーバの追従処理前。全系列とも視差倍率と目線補正を反映。縦軸は軸ごとに自動調整。顔を見失うと入力線が途切れます。描画は通信時点の抜き取りです。</p>
+</details>
 <p>各台の最長フレーム間隔・時刻同期の往復・顔検出処理はミリ秒。橙は24fps未満。表示が「未受信」の場合はページの再読み込みとLANを確認してください。</p>
 <p>「顔」は直近5秒の顔候補あり／処理回数です。0/0は入力待ちです。各カードのYuNet／picoは実際の検出方式です。YuNetの起動に失敗するとpicoに切り替わります。距離は顔の幅16cm・水平画角60°を仮定した目安です。顔の大きさや画角で誤差が出ます。カメラ画像は送信しません。</p>
 <canvas id="map" width="900" height="770" aria-label="全体の共有視点と選択したカメラの頭の位置"></canvas>
@@ -154,7 +166,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <details><summary>設定の初期化</summary><button id="waterReset" class="auto">漂光の設定を初期値に戻す</button></details>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.15</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.16</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -171,7 +183,7 @@ var waterFields = [
   ['bottom','海底の位置（画面中心から下）',[['11.5 cm',115],['13.5 cm',135],['16 cm',160]]],
   ['tank','水槽の奥行き',[['1.8 m',1800],['2.8 m',2800],['3.8 m',3800]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
-  ['motion','視点の追従',[['撮影向け','film'],['従来','classic']]],
+  ['motion','視点の追従',[['撮影向け','film'],['新方式 One Euro','euro'],['従来','classic']]],
   ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['単眼で比較','single']]],
   ['scan','カメラ探索（変更時は全台再読み込み）',[['固定範囲','fixed'],['自動ズーム','auto'],['自動ズーム＋HD','hd']]],
   ['detector','顔検出方式（変更時は全台再読み込み）',[['YuNet・標準','yunet'],['pico・予備','pico']]],
@@ -232,12 +244,14 @@ function renderWater(){
   var settings=state.aquarium;
   waterPanel.hidden=state.content==='christmas'||!settings;
   if(waterPanel.hidden)return;
+  reflectTune(settings);
   glassSettings(settings);glassBtn.disabled=savingContent;
   waterFields.forEach(function(field){
     var group=document.getElementById('water-'+field[0]);
     group.hidden=['gain','motion','detector','scan','fusion'].includes(field[0])&&state.content!=='aquarium-camera';
     group.querySelectorAll('button').forEach(function(btn,i){
       btn.setAttribute('aria-pressed',String(settings[field[0]]===field[2][i][1]));
+      if(field[0]==='motion'&&field[2][i][1]==='euro')btn.hidden=!settings.euroTune;
       btn.disabled=savingContent;
     });
   });
@@ -523,6 +537,87 @@ document.getElementById('eyeDown').onclick=()=>setEyeOffset((state.aquarium.eyeO
 document.getElementById('eyeUp').onclick=()=>setEyeOffset((state.aquarium.eyeOffset||0)+20);
 document.getElementById('eyeReset').onclick=()=>setEyeOffset(0);
 // Same tilted window as projectGlass. Project the far waterline in mm.
+const tuneDefault=[.8,.03,1,3, .6,.03,1,4, .4,.02,1,10, 40];
+const tuneNames=['X　左右','Y　上下','Z　奥行き','描画'];
+const knobs=[];
+const tuneSpecs=[['最低周波数 Hz',.1,4,.1],['β（cm基準）',0,.5,.005],
+ ['速度の周波数 Hz',.1,5,.1],['不感帯 mm',0,50,.5]];
+for(let axis=0;axis<4;axis++){
+ const group=document.createElement('fieldset');
+ group.innerHTML='<legend>'+tuneNames[axis]+'</legend>';
+ field('sliders').append(group);
+ for(const [name,min,max,step] of axis===3?[['補間時定数 ms',10,300,5]]:tuneSpecs){
+   const i=knobs.length,label=document.createElement('label');
+   label.style.display='block';
+   label.innerHTML=name+'　<b></b><input type="range" style="width:100%;accent-color:#80e4cf">';
+   group.append(label);
+   const input=label.querySelector('input');
+   Object.assign(input,{min,max,step});
+   input.oninput=()=>{input.dataset.edit='1';label.querySelector('b').textContent=input.value};
+   input.onchange=()=>{
+     delete input.dataset.edit;
+     const value=state.aquarium.euroTune.slice();
+     value[i]=+input.value;
+     sendWater({cmd:'aquarium.set',key:'euroTune',value});
+   };
+   input.onpointercancel=input.onblur=()=>delete input.dataset.edit;
+   knobs.push(input);
+ }
+}
+field('defaultTune').onclick=()=>sendWater({cmd:'aquarium.set',key:'euroTune',value:tuneDefault});
+function reflectTune(settings){
+ field('tuning').hidden=!settings.euroTune;
+ if(!settings.euroTune)return;
+ field('defaultTune').disabled=savingContent;
+ knobs.forEach((input,i)=>{
+   input.disabled=savingContent;
+   if(!input.dataset.edit&&!savingContent){
+     input.value=settings.euroTune[i];
+     input.parentNode.querySelector('b').textContent=input.value;
+   }
+ });
+}
+const graphs=tuneNames.slice(0,3).map(name=>{
+ const box=document.createElement('div');
+ box.innerHTML='<p></p><canvas width="800" height="160" aria-label="'+name+'"></canvas>';
+ field('curveList').append(box);
+ return box;
+});
+function plotEyes(rows,p){
+ if(!field('curves').open)return;
+ const ready=rows?.length>1;
+ field('curveList').hidden=!ready;
+ if(!ready){field('curveStatus').textContent='台'+p+'　描画データ待ち';return}
+ const end=rows.at(-1)[0];
+ let count=0;
+ for(let i=1;i<rows.length;i++)if(rows[i][4]!=null&&rows[i][4]!==rows[i-1][4])count++;
+ const hz=count*1000/Math.max(1,end-rows[0][0]);
+ field('curveStatus').textContent='台'+p+'　検出更新 '+hz.toFixed(1)+' 回/秒';
+ graphs.forEach((box,axis)=>{
+   const c=box.querySelector('canvas').getContext('2d');
+   c.clearRect(0,0,800,160);
+   const lines=[1,2,3].map(j=>rows.map(row=>row[j]?.[axis]*10));
+   const points=lines.flat().filter(Number.isFinite);
+   const lo=Math.min(...points),hi=Math.max(...points),scale=Math.max(4,hi-lo);
+   const ranges=lines.map(line=>{
+     const v=line.filter(Number.isFinite);
+     return v.length>1?(Math.max(...v)-Math.min(...v)).toFixed(1):'—';
+   });
+   box.querySelector('p').textContent=tuneNames[axis]+'　振れ幅 '+ranges.join(' / ')+' mm';
+   c.fillStyle='#25405a';
+   for(let x=0;x<800;x+=160)c.fillRect(x,0,2,160);
+   lines.forEach((line,j)=>{
+     c.beginPath();c.strokeStyle=['#e2ebfc','#ffbc72','#63ecd5'][j];c.lineWidth=3;
+     line.forEach((v,i)=>{
+       if(!Number.isFinite(v))return;
+       const x=800+(rows[i][0]-end)*.16,y=80-(v-(lo+hi)/2)*142/scale;
+       if(!Number.isFinite(line[i-1])||rows[i][0]-rows[i-1][0]>350)c.moveTo(x,y);
+       else c.lineTo(x,y);
+     });
+     c.stroke();
+   });
+ });
+}
 function seaEstimate(w,eye,p){
  const a=(w['tilt'+p]||0)*Math.PI/180,D=w.tank,S=w.surface;
  const physical=155-eye[1]*w.spacing,offset=w.eyeOffset||0;
@@ -537,6 +632,7 @@ function showDebug(data){
  ctx.clearRect(0,0,900,770);
  const {faces={},stats={},owner,eye,camera}=data||{};
  const p=chosen||owner||1,face=faces[p];
+ plotEyes(data?.traces?.[p],p);
  const info=document.getElementById('seaInfo'),settings=state?.aquarium;
  centerView.disabled=!(camera&&faces[owner]&&eye?.[3]>.95&&settings);
  info.textContent='診断データ待ち';
@@ -620,7 +716,8 @@ async function pollDebug(){
  if(reading||!diag.open||diagnostics.hidden||document.hidden)return;
  reading=true;
  try{
-   const res=await fetch('/aquarium-debug',{cache:'no-store',signal:AbortSignal.timeout(1500)});
+   const trace=field('curves').open&&state?.aquarium?.euroTune?'?trace='+(chosen||0):'';
+   const res=await fetch('/aquarium-debug'+trace,{cache:'no-store',signal:AbortSignal.timeout(1500)});
    if(!res.ok)throw Error();
    const data=await res.json();
    if(diag.open)showDebug(lastDiag=data);

@@ -3,7 +3,7 @@
 @page{size:A4;margin:0}
 *{box-sizing:border-box}body{margin:0;background:#e4edef;font:15px/1.6 "Noto Sans CJK JP",sans-serif;color:#163246}section{background:white;margin:18px auto;max-width:210mm;padding:15mm 16mm;break-after:page}section:last-child{break-after:auto}header{border-bottom:2px solid #13807e;color:#116964;font-weight:bold;letter-spacing:.07em;padding-bottom:9px}b{color:#075f63}header span{float:right}h1{font-size:27px;margin:19px 0 10px}h2{font-size:18px;margin:18px 0 6px;color:#075f63}p{margin:7px 0}aside{padding:12px 16px;background:#e5f6f3;border-left:4px solid #108079;margin:14px 0}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 9px;border-bottom:1px solid #bdd4d8;vertical-align:top;text-align:left}td:first-child{width:27%;font-weight:bold}th{background:#12394a;color:white}ol{padding-left:1.6em}li{margin:7px 0}svg{width:100%;display:block;margin:10px auto}small{color:#486878}a{color:#006a79}@media print{body,section{background:white;margin:0}section{height:297mm}*{print-color-adjust:exact}}@media screen and (max-width:660px){section{padding:16px}h1{font-size:22px}td{padding:6px}header{font-size:12px}}
 </style>
-<section><header>漂光　｜　6面展示　　v3.9.0-rc.14 <span>01 / 04</span></header>
+<section><header>漂光　｜　6面展示　　v3.9.0-rc.16 <span>01 / 05</span></header>
 <h1>デバッグ画面の見方</h1>
 <p>展示セレクタで「漂光」を選び、アクアリウムのリモコンで「視差あり」にします。「デバッグモード　視点・6台の負荷」を開き、調べたい台のカードを押します。</p>
 <aside><b>どの台が追っているかを見る</b>　「採用カメラに追従」を押します。台を選ぶ操作は確認画面の切替です。追跡に使うカメラは自動で決まります。</aside>
@@ -22,7 +22,7 @@
 <h2>「三角測量・俯瞰図」を開く</h2>
 <p>下が台1〜6、上が客席。緑点は測量位置、黄点は約160ミリ秒先の予測、線は軌跡です。「参考値」は描画に採用していない測量値です。水槽の視点にはさらに補間と速度制限がかかるので、軌跡と同時には動きません。</p>
 </section>
-<section id="marker"><header>漂光　｜　カメラの校正 <span>02 / 04</span></header>
+<section id="marker"><header>漂光　｜　カメラの校正 <span>02 / 05</span></header>
 <h1>180 mmマーカーで1台ずつ合わせる</h1>
 <aside><b>1 mで安定するなら、基準距離を1000 mmにして校正できます。</b><br>観覧者や撮影カメラが2 m先でも、校正の紙を2 m先に置く必要はありません。</aside>
 <table><tr><th>保存される値</th><th>何に使うか</th></tr>
@@ -38,7 +38,7 @@
 <li>「終了」を押します。5分でも自動終了します。次の台に移って繰り返します。</li></ol>
 <small>デバッグ内の「カメラのキャリブレーション」は顔を左右2か所に置く別の手動校正です。水平画角・左右角を上書きするため、マーカー校正の直後に両方行う必要はありません。</small>
 </section>
-<section><header>漂光　｜　顔の探索と追跡 <span>03 / 04</span></header>
+<section><header>漂光　｜　顔の探索と追跡 <span>03 / 05</span></header>
 <h1>「自動ズーム＋HD」とは</h1>
 <p>HDはカメラから取得する映像の大きさ、ズームは顔検出に使う範囲の切り出しです。レンズは動きません。検出した座標は原画の座標に戻して6台で共有します。</p>
 <table><tr><th>カメラ探索</th><th>動作と使い分け</th></tr>
@@ -58,7 +58,7 @@
 <h2>選択したiMacで入力を確認する</h2>
 <p>台を選び「検出範囲・入力画像プレビュー」で「○台目に入力画像を表示」を押します。左はモデル入力、右は原画全体。水色の枠は切り出し範囲、黄色い点は移動予測です。映像はリモコンには送られません。周囲の人にも見えるので確認後は停止します。約60秒で自動停止します。</p>
 </section>
-<section><header>漂光　｜　現地チェック <span>04 / 04</span></header>
+<section><header>漂光　｜　現地チェック <span>04 / 05</span></header>
 <h1>読めない・揺れるときの確認順</h1>
 <h2>マーカーが1 mより先で消える</h2>
 <p>基準距離の入力範囲は900〜2500 mmです。読み取れる距離は照明やピント、紙の角度で変わります。マーカー専用処理は全画面を横最大800pxで解析し、黒枠の幅が24px未満だと除外します。顔検出の5倍ズームは使いません。</p>
@@ -75,4 +75,25 @@
 <li>隣の台までゆっくり歩き、短く顔を隠して再捕捉を確認します。撮影向けでは最後の検出から約1秒まで視点を保持し、徐々に中央・正面2 mに戻ります。</li>
 <li>8 mでは数秒静止し、共有距離と参加台を見ます。奥行きの移動は最大0.58 m/秒で、2 mから8 mへの描画追従には10秒以上かかります。</li></ol>
 <aside><b>動きが重いとき</b>　入力画像を停止し、各台のfps、最長フレーム間隔、検出時間を比較します。橙の文字は24fps未満。1台だけ遅ければ「ソフト描画」の表示も確認します。</aside>
+</section>
+<section id="euro"><header>漂光　｜　視点安定化 <span>05 / 05</span></header>
+<h1>静止時の揺れと追従を比べる</h1>
+<p>「視差あり」→「視差・追従・カメラ探索」→「視点の追従」で「撮影向け」と「新方式 One Euro」を切り替えます。「従来」は以前からある別の追従方式です。選択は6台共通で再起動後も保持します。</p>
+<h2>同じ条件で確認</h2>
+<ol><li>「デバッグモード」で台を選び、「視点の揺れ」を開きます。2 m 正面で静止して、切替直後の動きが収まってから5秒以上待ちます。</li>
+<li>横にゆっくり歩き、台の境で立ち止まります。上下と前後も試し、顔を短く隠してから戻します。追跡が途切れると約1秒保持し、その後は中央・正面2 mへ戻ります。</li>
+<li>方式だけを変えて繰り返します。画面撮影時は同じ位置・レンズ・画角で比べてください。</li></ol>
+<h2>グラフの読み方</h2>
+<table><tr><th>線</th><th>意味</th></tr>
+<tr><td>白　入力</td><td>各台での顔位置処理・統合後の共有視点。新方式では3点中央値の後、One Euro の前。未検出で途切れます。</td></tr>
+<tr><td>橙　補正</td><td>同期サーバから届く目標位置。追従率と視差の強さを反映します。</td></tr>
+<tr><td>緑　最終描画</td><td>選択した台が実際に描いた仮想カメラの位置を約100 msごとに抜き取ります。</td></tr></table>
+<p>横は直近5秒、縦は軸ごとの自動縮尺です。振れ幅は各系列の最大値と最小値の差（mm）。検出更新は選択台から受け取った新しい確定座標の頻度です。</p>
+<h2>「視点安定化」での調整</h2>
+<table><tr><th>軸</th><th>最低 Hz</th><th>β</th><th>速度 Hz</th><th>不感帯</th></tr>
+<tr><td>左右 X</td><td>0.8</td><td>0.03</td><td>1</td><td>3 mm</td></tr>
+<tr><td>上下 Y</td><td>0.6</td><td>0.03</td><td>1</td><td>4 mm</td></tr>
+<tr><td>奥行き Z</td><td>0.4</td><td>0.02</td><td>1</td><td>10 mm</td></tr></table>
+<p>揺れが残る軸だけ最低周波数を下げるか、不感帯を広げます。歩行時に遅れる場合は β を少し上げます。速度の周波数を下げると速度変化への反応が緩やかになります。描画の時定数は初期40 ms。大きくすると滑らかになり、遅れも増えます。</p>
+<aside>スライダーを離すと全台に保存されます。「新方式の推奨値に戻す」はこのページの数値だけを初期化します。診断が済んだらデバッグモードを閉じます。</aside>
 </section></html>

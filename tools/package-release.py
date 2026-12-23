@@ -5,7 +5,7 @@ import subprocess
 import sys
 import zipfile
 
-VERSION = "3.9.0-rc.15"
+VERSION = "3.9.0-rc.16"
 WATCH = ['番犬の設定.command', 'chrome-kiosk-v3-server.zsh', 'chrome-kiosk-v3.zsh']
 WATCH += ['watchdog/'+f for f in ('README.md', 'guard.py', 'install.sh', 'setup_guard.py',
                                    'menu.applescript', 'menu.py', 'reload.applescript')]

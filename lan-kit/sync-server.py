@@ -676,7 +676,9 @@ WATER_OPTIONS = {
     "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
     "height6": (0, 810, 540),
     "fusion": ("multi", "single"),
-    "motion": ("film", "classic"),
+    "motion": ("film", "classic", "euro"),
+    # Per axis: cutoff Hz, beta/cm, derivative cutoff Hz, dead band mm. Last: render ms.
+    "euroTune": ([.8,.03,1,3, .6,.03,1,4, .4,.02,1,10, 40],),
     "spacing": (528,),
     "scan": ("fixed", "auto", "hd"),
     "detector": ("yunet", "pico"),
@@ -742,6 +744,10 @@ def sound_poll(data):
 
 
 def _valid_option(key, value):
+    if key == "euroTune":
+        return (isinstance(value, list) and len(value) == 13 and
+                all(_is_number(x) and lo <= x <= hi for x, lo, hi in
+                    zip(value, [.1,0,.1,0]*3+[10], [4,.5,5,50]*3+[300])))
     if key in TILT_KEYS:
         return _is_number(value) and -15 <= value <= 25
     if key == "eyeOffset":
@@ -803,10 +809,20 @@ def _water_command(cmd, data):
             changed = any(new[k] != WATER[k] for k in geometry)
             if new["sound"] == "off":
                 MICS.clear()
+            switch = (new["motion"] == "euro") != (WATER["motion"] == "euro")
             WATER = new
             if changed or cmd == "aquarium.reset":
                 CAL.clear()
                 VIEW.__init__()
+            elif switch:
+                # Keep the current virtual camera and fish waypoints across A/B changes.
+                VIEW.multi = MultiView(new)
+                VIEW.euro, VIEW.euro_at = [], None
+                VIEW.source = VIEW.accepted = VIEW.jump = None
+                VIEW.velocity = [0., 0., 0.]
+                VIEW.seen.clear()
+                VIEW.history.clear()
+                VIEW.raw = None
         if cmd == "aquarium.reset":
             WAVE_AT = 0
 
@@ -1251,6 +1267,7 @@ class AxisFilter(object):
 
 class MultiView(object):
     def __init__(self, settings):
+        self.measurement = None
         self.spacing = settings["spacing"]*.001
         self.cams = dict((i, Optics(settings, i)) for i in range(1, 7))
         self.rays, self.axes, self.members = {}, [], []
@@ -1351,18 +1368,21 @@ class MultiView(object):
                 weight = 1. if len(self.trail) == 1 else .2
                 for axis, x in zip(self.axes, pos):
                     axis.x += weight*(x-axis.x)
+                self.measurement = pos
                 self.members, self.error = sorted(ids), err
                 self.trail[-1] = [axis.x for axis in self.axes]
             return
         if self.pending and separation(pos, self.pending[1]) < .35:
             self.pending = None
+        self.measurement = pos
         self.at, self.members, self.error = at, sorted(ids), err
         self.trail = (self.trail+[[a.x for a in self.axes]])[-35:]
 
     def target(self, now, owner, seen):
         if not self.axes or now-self.at > 300:
             return None
-        x, y, z = self.predict(now)
+        # Prediction remains available for search hints and outlier gating only.
+        x, y, z = self.measurement if WATER["motion"] == "euro" and self.measurement else self.predict(now)
         if z < .25:
             return None
         if owner not in self.members and owner in seen and seen[owner][1][2] > .18/z:
@@ -1388,6 +1408,29 @@ class MultiView(object):
 
 # Aquarium only. Coordinates in panel pitches, relative to the glass.
 # Clients submit one locally confirmed candidate. No image or persistent ID.
+class EuroAxis(object):
+    def __init__(self, value):
+        self.x = self.out = value
+        self.dx = 0.
+
+    def step(self, value, dt, config):
+        cutoff, beta, derivative, mm = config
+        def alpha(hz):
+            r = 2.*math.pi*hz*dt
+            return r/(1.+r)
+        self.dx += alpha(derivative)*((value-self.x)/dt-self.dx)
+        self.x += alpha(cutoff+beta*abs(self.dx))*(value-self.x)
+        delta = self.x-self.out
+        if abs(delta) > mm*.1:
+            self.out = self.x-math.copysign(mm*.1, delta)
+        return self.out
+
+
+def eye_cm(eye):
+    pitch = WATER["spacing"]*.1
+    return [(eye[0]-3)*pitch, eye[1]*pitch, 13.8564/eye[2]]
+
+
 class Viewpoint(object):
     def __init__(self):
         self.multi = MultiView(WATER)
@@ -1402,11 +1445,60 @@ class Viewpoint(object):
         self.approach = [0.]*6
         self.visits = [0.]*6
 
+        self.samples = {}
+        self.euro = []
+        self.euro_at = None
+        self.euro_base, self.euro_count = [], 0
+        self.euro_dt, self.euro_source = 0., None
+        self.raw = None
+        self.history = {}
         self.source = None
         self.velocity = [0., 0., 0.]
         self.cut = -1000
         self.accepted = None
         self.jump = None
+
+    def euro_step(self, at, source):
+        # Additional cameras may refine one exposure. Replay that one step
+        # from its starting state, never advance time twice for the same frame.
+        count = len(self.multi.members) if source == "multi" else 1
+        if self.euro_at is not None and at < self.euro_at:
+            return
+        if at == self.euro_at:
+            if count <= self.euro_count:
+                return
+        else:
+            self.euro_base = [(a.x, a.dx, a.out) for a in self.euro]
+            self.euro_dt = (at-(self.euro_at or 0))*.001
+            self.euro_source = self.source
+            self.euro_at = at
+        self.euro_count = count
+        dt = self.euro_dt
+        if not self.euro_base or dt > .55:
+            self.euro = [EuroAxis(x) for x in self.raw]
+        else:
+            for axis, (x, dx, out) in zip(self.euro, self.euro_base):
+                axis.x, axis.out = x, out
+                axis.dx = dx if self.euro_source == source else 0.
+        self.source = source
+        tune = WATER["euroTune"]
+        v = [axis.step(self.raw[i], dt, tune[4*i:4*i+4]) if dt > 0 else axis.out
+             for i, axis in enumerate(self.euro)]
+        pitch = WATER["spacing"]*.1
+        self.eye[:3] = [3+v[0]/pitch, v[1]/pitch, 13.8564/v[2]]
+
+    def record(self, now, panel, drawn):
+        # Match the virtual camera origin (LCD centre), gain and eye offset.
+        def virtual(v, strength):
+            g = WATER["gain"]
+            return [v[0]*g*strength, ((v[1]-15.5)*g-WATER["eyeOffset"]*.1)*strength,
+                    200+(v[2]-200)*strength]
+        raw = virtual(self.raw, 1.) if self.raw and self.seen else None
+        corrected = virtual(eye_cm(self.eye), self.eye[3]) if self.eye[2] else None
+        seq = self.samples.get(panel, (None, None))[0]
+        rows = self.history.setdefault(panel, [])
+        rows.append([now, raw, corrected, drawn, seq])
+        del rows[:-55]
 
     def film_step(self, now, dt, target, source):
         # Track the optical source, not the panel that happened to report last.
@@ -1450,11 +1542,22 @@ class Viewpoint(object):
             self.velocity[i] = max(-limit, min(limit, (speed-omega*c*h)*decay))
             self.eye[i] += max(-limit*h, min(limit*h, step))
 
-    def update(self, now, panel, face, box=None, stamp=None, aspect=None):
+    def update(self, now, panel, face, box=None, stamp=None, aspect=None, seq=None):
         if now < self.tick or now - self.tick > 3000:
             self.__init__()
         dt = min(150, now - self.tick)
         self.tick = now
+        euro = WATER["motion"] == "euro"
+        token = seq if seq is not None else stamp
+        if face and token is not None:
+            old = self.samples.get(panel)
+            if old and (token == old[0] or (stamp is not None and stamp <= old[1])):
+                if euro:
+                    face = box = None
+            else:
+                self.samples[panel] = (token, stamp if stamp is not None and 0 <= now-stamp <= 500 else now)
+        elif face:
+            self.samples[panel] = (now, now)
         if WATER["fusion"] == "multi":
             self.multi.observe(now, panel, stamp, box, aspect)
         if face:
@@ -1478,7 +1581,7 @@ class Viewpoint(object):
                 self.challenger = None
         else:
             self.challenger = None
-        film = WATER["motion"] == "film"
+        film = WATER["motion"] in ("film", "euro")
         multi = self.multi.target(now, self.owner, self.seen)
         if self.owner in self.seen or (film and multi and self.seen):
             if self.owner in self.seen:
@@ -1492,7 +1595,11 @@ class Viewpoint(object):
                 self.eye[:3] = target
                 self.velocity = [0., 0., 0.]
                 self.source = None
-            if film:
+            self.raw = eye_cm(target)
+            if euro:
+                at = self.multi.at if multi else self.samples[self.owner][1]
+                self.euro_step(at, "multi" if multi else self.owner)
+            elif film:
                 self.film_step(now, dt, target, "multi" if multi else self.owner)
             else:
                 self.source = self.accepted = self.jump = None
@@ -1538,14 +1645,17 @@ CAMERA_STATES = ("off", "starting", "ready", "yunet", "pico", "insecure", "unava
                  "denied", "busy", "disconnected", "detector", "error", "missing")
 
 
-def aquarium_debug():
+def aquarium_debug(trace=None):
     global DEBUG_UNTIL
     now = int(time.time()*1000)
     with CTL_LOCK:
-        if now >= DEBUG_UNTIL:
+        expired = now >= DEBUG_UNTIL
+        if expired:
             PREVIEW.update(panel=0, until=0)
         DEBUG_UNTIL = now + 3000
     with VIEW_LOCK:
+        if expired:
+            VIEW.history.clear()
         camera = CONTENT == "aquarium-camera"
         tracking = camera and 0 <= now-VIEW.tick < 700
         faces = {}
@@ -1557,9 +1667,12 @@ def aquarium_debug():
         boxes = dict((str(p), box) for p, box in VIEW.boxes.items() if str(p) in faces)
         multi = VIEW.multi.debug(now) if tracking else None
         if multi:
-            multi["used"] = (bool(faces) and (WATER["motion"] == "film" or VIEW.owner in VIEW.seen)
+            multi["used"] = (bool(faces) and (WATER["motion"] in ("film", "euro") or VIEW.owner in VIEW.seen)
                              and VIEW.multi.target(now, VIEW.owner, VIEW.seen) is not None)
         return dict(camera=camera, faces=faces, boxes=boxes, stats=stats,
+                    traces={str(i): [r for r in rows if 0 <= now-r[0] < 5000]
+                            for i, rows in VIEW.history.items() if i == (trace or VIEW.owner or 1)}
+                           if tracking and trace is not None else {},
                     multi=multi,
                     owner=VIEW.owner if tracking and now-VIEW.last < 700 else None,
                     eye=list(VIEW.eye) if tracking else [3., 0., 0., 0.])
@@ -1611,12 +1724,18 @@ def handle_metrics(handler):
 def handle_view(handler):
     try:
         length = int(handler.headers.get("Content-Length") or 0)
-        if not 0 < length <= 256:
+        if not 0 < length <= 512:
             raise ValueError()
         data = json.loads(handler.rfile.read(length).decode("utf-8"))
-        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect", "marker", "session"}:
+        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect", "marker", "session", "seq", "drawn"}:
             raise ValueError()
         panel, face = data["panel"], data["face"]
+        seq, drawn = data.get("seq"), data.get("drawn")
+        if seq is not None and (type(seq) not in int_types or not 0 <= seq <= 2**53):
+            raise ValueError()
+        if drawn is not None and (not isinstance(drawn, list) or len(drawn) != 3 or
+                                  not all(_is_number(x) and -2000 <= x <= 2000 for x in drawn)):
+            raise ValueError()
         marker = data.get("marker")
         if marker is not None and (not isinstance(marker,list) or len(marker)!=4 or
                 not all(_is_number(x) and lo<=x<=hi for x,lo,hi in
@@ -1652,7 +1771,11 @@ def handle_view(handler):
                     CAL["samples"] = []
                 CAL["samples"].append((now,marker))
                 CAL["samples"] = CAL["samples"][-12:]
-        snap = VIEW.update(now, panel, face, box, stamp, aspect)
+        snap = VIEW.update(now, panel, face, box, stamp, aspect, seq)
+        if now < DEBUG_UNTIL and drawn is not None:
+            VIEW.record(now, panel, drawn)
+        elif now >= DEBUG_UNTIL:
+            VIEW.history.clear()
         if CAL:
             snap["calibration"] = calibration_state(now)
     _send_json(handler, 200, snap)
@@ -1787,6 +1910,9 @@ REMOTE_PAGES = {
 
 
 def handle_get(handler):
+    if handler.path in ("/aquarium-debug?trace="+i for i in "0123456"):
+        _send_json(handler, 200, aquarium_debug(int(handler.path[-1])))
+        return
     if handler.path == "/aquarium-debug":
         _send_json(handler, 200, aquarium_debug())
         return
