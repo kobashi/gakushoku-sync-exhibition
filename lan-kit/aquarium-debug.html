@@ -3,7 +3,7 @@
 @page{size:A4;margin:0}
 *{box-sizing:border-box}body{margin:0;background:#e4edef;font:15px/1.6 "Noto Sans CJK JP",sans-serif;color:#163246}section{background:white;margin:18px auto;max-width:210mm;padding:15mm 16mm;break-after:page}section:last-child{break-after:auto}header{border-bottom:2px solid #13807e;color:#116964;font-weight:bold;letter-spacing:.07em;padding-bottom:9px}b{color:#075f63}header span{float:right}h1{font-size:27px;margin:19px 0 10px}h2{font-size:18px;margin:18px 0 6px;color:#075f63}p{margin:7px 0}aside{padding:12px 16px;background:#e5f6f3;border-left:4px solid #108079;margin:14px 0}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 9px;border-bottom:1px solid #bdd4d8;vertical-align:top;text-align:left}td:first-child{width:27%;font-weight:bold}th{background:#12394a;color:white}ol{padding-left:1.6em}li{margin:7px 0}svg{width:100%;display:block;margin:10px auto}small{color:#486878}a{color:#006a79}@media print{body,section{background:white;margin:0}section{height:297mm}*{print-color-adjust:exact}}@media screen and (max-width:660px){section{padding:16px}h1{font-size:22px}td{padding:6px}header{font-size:12px}}
 </style>
-<section><header>漂光　｜　6面展示　　v3.9.0-rc.19 <span>01 / 08</span></header>
+<section><header>漂光　｜　6面展示　　v3.9.0-rc.20 <span>01 / 08</span></header>
 <h1>デバッグ画面の見方</h1>
 <p>展示セレクタで「漂光」を選び、アクアリウムのリモコンで「視差あり」にします。「デバッグモード　視点・6台の負荷」を開き、調べたい台のカードを押します。</p>
 <aside><b>どの台が追っているかを見る</b>　「採用カメラに追従」を押します。台を選ぶ操作は確認画面の切替です。追跡に使うカメラは自動で決まります。</aside>
@@ -145,8 +145,8 @@
 <li>「通常表示の固定視点・パース検証　6面格子・仮想水槽」で「仮想水槽（設定した奥行き）」を選びます。液晶中央の正面2.9 mなら距離290、左右0、高さ0を入力し、「固定視点で表示」を押します。</li>
 <li>6面の左上に FIXED 2.90 m と TANK 2.80 m が表示されます。前者はレンズまでの距離、後者は液晶中央面から奥面までの距離です。</li></ol>
 <table><tr><th>目印</th><th>意味</th></tr>
-<tr><td>橙の枠</td><td>設定した奥面の輪郭。水色の奥行き線はここで止まります。消失点は表示しません。</td></tr>
-<tr><td>上面と下面</td><td>水面と海底の高さを反映。奥行き方向の目盛りは50 cmごとです。最後の区間は端数です。</td></tr>
+<tr><td>橙の枠</td><td>設定した奥面の輪郭。水色の奥行き線はここで止まります。黄破線は水平線、緑の十字は消失点です。</td></tr>
+<tr><td>上面と下面</td><td>格子と立方体は一辺10 cm。奥行き50 cmごとに太線。Xは左右、Hは高さ（cm）。</td></tr>
 <tr><td>左右の側面</td><td>検証用に6面の両端に置きます。通常展示の水中背景は側壁で区切っていません。</td></tr></table>
 <h2>同じ位置で左右にパンする</h2>
 <p>レンズの入射瞳を回転中心にして左右に振ります。スマホのレンズ切替やズームは固定します。正面から台1・台6の中央まで約24.5°です。台ごとに仮想視点を移す必要はありません。水槽の奥行き方向は地面と平行で、液晶の傾きと一緒には回りません。</p>
