@@ -2,6 +2,14 @@
 
 本番の切り替えは [LANキットの更新手順](README.md) を参照。以下の直接URLは単独試写用。WebGL 1 が有効な Chrome が必要。通常版はカメラを使わない。単独試写ではリモコン・ハートビート・展示切替を使用しない。
 
+## パース検証　仮想水槽（rc.19）
+
+rc.18からは台1の同期サーバを停止して sync-server.py、aquarium.html、aquarium-control.html、selector.html、aquarium-debug.html、aquarium-debug.pdf を更新し、同期サーバを再起動。6台とリモコンを再読み込み。番犬の再設置は不要。
+
+「パース検証　6面格子・仮想水槽」で「仮想水槽（設定した奥行き）」を選び、固定視点または展示の視点で表示する。奥行き1.8 / 2.8 / 3.8 m と水面・海底の設定を使い、橙の枠で奥面を示す。側壁は検証専用で6面の両端に配置する。操作説明書8ページ参照。通常展示の投影、波紋、基準距離、追従制御は変更なし。
+
+aquarium.grid の任意項目 pattern に grid または tank を追加。省略した旧リモコンの操作は従来の格子。旧展示端末では格子しか表示できないため全台を再読み込みする。スケジュール、URL、クリスマスへの影響なし。
+
 ## パース検証　6面格子（rc.18）
 
 rc.17からは台1の同期サーバを停止し、sync-server.py、aquarium.html、aquarium-control.html、selector.html、aquarium-debug.html、aquarium-debug.pdf を更新して同期サーバを起動する。6台とリモコンを再読み込み。番犬の再設置は不要。

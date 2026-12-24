@@ -719,13 +719,16 @@ def grid_command(data, now):
             return
         if CONTENT == "christmas" or mode not in ("fixed", "current") or calibration_state(now):
             raise ValueError("grid unavailable")
+        pattern = data.get("pattern", "grid")
+        if pattern not in ("grid", "tank"):
+            raise ValueError("invalid pattern")
         xyz = [data.get(k) for k in ("x", "height", "distance")]
         if mode == "fixed" and not all(type(v) is int and lo <= v <= hi for v, lo, hi in
                                       zip(xyz, (-200, -100, 40), (200, 100, 800))):
             raise ValueError("invalid grid position")
         PREVIEW.update(panel=0, until=0)
         GRID.clear()
-        GRID.update(started=now, mode=mode, xyz=xyz if mode == "fixed" else None)
+        GRID.update(started=now, mode=mode, pattern=pattern, xyz=xyz if mode == "fixed" else None)
 
 
 

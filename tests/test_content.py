@@ -508,6 +508,14 @@ class Selection(unittest.TestCase):
         command=self.server['ctl_command']
         live=dict(cmd='aquarium.grid',mode='current')
         self.assertEqual(command(live)['grid']['mode'],'current')
+        self.assertEqual(command(live)['grid']['pattern'],'grid')
+        self.assertEqual(command(dict(live,pattern='tank'))['grid']['pattern'],'tank')
+        for depth in (1800,3800,2800):
+            snap=command(dict(cmd='aquarium.set',key='tank',value=depth))
+            self.assertEqual(snap['aquarium']['tank'],depth)
+            self.assertEqual(snap['grid']['pattern'],'tank')
+        with self.assertRaises(ValueError):
+            command(dict(live,pattern='unknown'))
         self.assertIsNone(command(dict(live,mode='off'))['grid'])
         command(live)
         marker=dict(cmd='aquarium.calibrate',action='start',panel=1,distance=1500)

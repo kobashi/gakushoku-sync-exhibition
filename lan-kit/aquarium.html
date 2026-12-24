@@ -131,7 +131,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.18',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.19',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -1501,10 +1501,54 @@ function gridPoint(x,y,z,eye,screen){
 function gridVanishingPoint(eye,screen){
  return [(eye[0]-left)*1080,540+(eye[1]-.5)*1080/screen[1]];
 }
+// Finite tank in metres, measured from the vertical plane through the LCD
+// centres. Only the diagnostic introduces side walls at the outer LCD edges.
+function tankBounds(screen,surface){
+ return {half:span*glassH/2,top:-surface*.001,bottom:screen[3]*glassH,far:screen[2]*glassH};
+}
+function drawTank(ctx,eye,screen,point,line,ink){
+ const {half,top,bottom,far}=tankBounds(screen,water.surface||175);
+ const ex=(eye[0]-span*.5)*glassH,ey=(eye[1]-.5)*glassH;
+ const front=(x,y)=>point(x,y,-y*screen[0]);
+ const back=(x,y)=>point(x,y,far);
+ const face=(vertices,color)=>{
+   ctx.beginPath();
+   ctx.moveTo(...vertices[0]);
+   for(const xy of vertices.slice(1))ctx.lineTo(...xy);
+   ctx.closePath();ctx.fillStyle=color;ctx.fill();ctx.beginPath();
+ };
+ const corners=[[-half,top],[half,top],[half,bottom],[-half,bottom]];
+ face(corners.map(([x,y])=>back(x,y)),'#123a52');
+ for(let i=-15;i<=15;i++)line(back(i*.1,top),back(i*.1,bottom));
+ for(let i=-4;i<=4;i++)if(i*.05>top&&i*.05<bottom)
+   line(back(-half,i*.05),back(half,i*.05));
+ ink('#346681',2.5);
+ // Keep only the inward-facing surfaces when the observer is above or
+ // below the window. The back outline is the actual limit, not a horizon.
+ for(const [y,visible,color] of [[top,ey>top,'#10647a'],[bottom,ey<bottom,'#24474b']]){
+   if(!visible)continue;
+   face([front(-half,y),front(half,y),back(half,y),back(-half,y)],color);
+   for(let i=-15;i<=15;i++)line(front(i*.1,y),back(i*.1,y));
+   ink('#64cee0',3);
+   for(let z=.5;z<far;z+=.5)line(point(-half,y,z),point(half,y,z));
+   ink('#9adddc',3);
+ }
+ for(const x of [-half,half]){
+   if(x>0?ex>=x:ex<=x)continue;
+   face([front(x,top),back(x,top),back(x,bottom),front(x,bottom)],'#0b3045');
+   for(let z=.5;z<far;z+=.5)line(point(x,top,z),point(x,bottom,z));
+   ink('#5892a6',3);
+   for(const y of [top,0,bottom])line(front(x,y),back(x,y));
+   ink('#64cee0',4);
+ }
+ for(let i=0;i<4;i++)line(back(...corners[i]),back(...corners[(i+1)%4]));
+ ink('#ffbf72',6);
+}
 let gridCanvas,gridCache;
 function drawGrid(grid,live,screen){
  const eye=gridEye(grid,live);
- const key=[...eye,screen[0],left,canvas.width,canvas.height,grid.mode].join();
+ const tank=grid.pattern==='tank';
+ const key=[...eye,...screen,water.surface,tank,left,canvas.width,canvas.height,grid.mode].join();
  if(gridCache===key)return;
  gridCache=key;
  if(!gridCanvas){
@@ -1524,40 +1568,51 @@ function drawGrid(grid,live,screen){
  function ink(color,size,dash=[]){
    ctx.strokeStyle=color;ctx.lineWidth=size;ctx.setLineDash(dash);ctx.stroke();ctx.beginPath();
  }
- const half=1.5,h=.10,far=2.8;
- ctx.beginPath();
- // 30 cm bay width. The real 45 cm box is taller than the display.
- for(let n=-10;n<=10;n++)line(point(.15*n,-h,far),point(.15*n,h,far));
- for(let n=-2;n<=2;n++)line(point(-half,n*.05,far),point(half,n*.05,far));
- ink('#305371',2.5);
- for(const z of [.5,1,1.5,2,2.5,far]){
-   for(const s of [-1,1]){
-     line(point(-half,s*h,z),point(half,s*h,z));
-     line(point(s*half,-h,z),point(s*half,h,z));
+ ctx.setLineDash([]);
+ if(tank){
+   drawTank(ctx,eye,screen,point,line,ink);
+ }else{
+   const half=1.5,h=.10,far=2.8;
+   ctx.beginPath();
+   // 30 cm bay width. The real 45 cm box is taller than the display.
+   for(let n=-10;n<=10;n++)line(point(.15*n,-h,far),point(.15*n,h,far));
+   for(let n=-2;n<=2;n++)line(point(-half,n*.05,far),point(half,n*.05,far));
+   ink('#305371',2.5);
+   for(const z of [.5,1,1.5,2,2.5,far]){
+     for(const s of [-1,1]){
+       line(point(-half,s*h,z),point(half,s*h,z));
+       line(point(s*half,-h,z),point(s*half,h,z));
+     }
    }
+   ink('#547d9d',3);
+   // Inside a 35 cm box projecting 16 cm forward, the back is 19 cm behind the LCD.
+   for(const sign of [-1,1]){
+     line(point(-half,sign*h,.19),point(half,sign*h,.19));
+     line(point(sign*half,-h,.19),point(sign*half,h,.19));
+   }
+   ink('#ff9772',5);
+   const rays=[];
+   for(const s of [-1,1]){
+     for(let n=-5;n<=5;n++)rays.push([n*.30,s*h]);
+     for(const y of [-.05,0,.05])rays.push([s*half,y]);
+   }
+   for(const [x,y] of rays)line(point(x,y,far),vp);
+   ink('#377e98',2.5,[12,14]);
+   for(const [x,y] of rays)line(point(x,y,.05),point(x,y,far));
+   ink('#70ebff',5);
+   line([0,vp[1]],[1920,vp[1]]);
+   ink('#ffdc65',4,[29,16]);
+   const [vx,vy]=vp;
+   line([vx-26,vy],[vx+26,vy]);line([vx,vy-26],[vx,vy+26]);
+   ink('#76ffac',7);
  }
- ink('#547d9d',3);
- // Inside a 35 cm box projecting 16 cm forward, the back is 19 cm behind the LCD.
- for(const sign of [-1,1]){
-   line(point(-half,sign*h,.19),point(half,sign*h,.19));
-   line(point(sign*half,-h,.19),point(sign*half,h,.19));
- }
- ink('#ff9772',5);
- const rays=[];
- for(const s of [-1,1]){
-   for(let n=-5;n<=5;n++)rays.push([n*.30,s*h]);
-   for(const y of [-.05,0,.05])rays.push([s*half,y]);
- }
- for(const [x,y] of rays)line(point(x,y,far),vp);
- ink('#377e98',2.5,[12,14]);
- for(const [x,y] of rays)line(point(x,y,.05),point(x,y,far));
- ink('#70ebff',5);
- line([0,vp[1]],[1920,vp[1]]);
- ink('#ffdc65',4,[29,16]);
- const [vx,vy]=vp;
- line([vx-26,vy],[vx+26,vy]);line([vx,vy-26],[vx,vy+26]);
- ink('#76ffac',7);
  ctx.fillStyle='#d7e9f8';ctx.font='bold 29px monospace';
+ if(tank){
+   ctx.fillStyle='#041725';
+   ctx.fillRect(20,12,685,53);
+   ctx.fillStyle='#ffce91';
+   ctx.fillText('TANK '+(screen[2]*glassH).toFixed(2)+' m',465,49);
+ }
  ctx.fillText('P'+panel+'   '+(grid.mode==='fixed'?'FIXED':'LIVE')+
     '   '+(eye[2]*glassH).toFixed(2)+' m   '+(water['tilt'+panel]||0)+'°',32,49);
 }
