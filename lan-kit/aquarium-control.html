@@ -74,6 +74,18 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <p>静止中に揺れる場合は最低周波数を下げるか不感帯を広げます。歩行に遅れる場合は β を上げます。速度の周波数を下げると速度の変化に鈍くなります。</p>
 <div id="sliders"></div><button id="defaultTune">新方式の推奨値に戻す</button>
 </details>
+<details id="roomSetup"><summary>環境自動キャリブレーション　約15秒</summary>
+<a href="/aquarium-debug.html#room" target="_blank" rel="noopener">測定と判定の手順を見る ↗</a><p>柱・窓枠・天井照明を使い、各台の上下角とロール角を推定します。既存の水平画角を使用。無人時に本番のカメラ解像度で測定してください。液晶傾斜は変わりません。</p>
+<label>対象 <select id="roomPanel"><option value="0">全6台</option><option value="1">台1</option><option value="2">台2</option><option value="3">台3</option><option value="4">台4</option><option value="5">台5</option><option value="6">台6</option></select></label>
+<button id="roomStart">測定開始</button>
+<p>測定中は対象台で顔追跡を休止し、線だけを表示。緑は垂直、青は横、橙は奥行き候補、黄は水平線、赤は画面内の消失点。画像は送信しません。</p>
+<p id="roomInfo" role="status"></p><div id="roomResults"></div>
+<p>現在値 → 推定値（上下角 ／ ロール角）。安定率は角度のそろったフレームの割合です。保留の台は個別に再測定し、必要ならマーカーで確認してください。</p>
+<button id="roomapply" hidden>保存可能な台に適用</button>
+<button id="roomundo" hidden>適用前に戻す</button>
+<button id="roomstop" hidden>終了</button>
+<p>保存前に終了すると測定値を破棄します。開始から5分で終了。適用後に終了すると取り消せません。</p>
+</details>
 <details id="markerSetup"><summary>実寸マーカーでカメラを校正</summary>
 <a href="/aquarium-debug.html#marker" target="_blank" rel="noopener">校正の手順を見る ↗</a>
 <p><a href="/head/marker-180mm.pdf" target="_blank" rel="noopener">A4マーカーを開く ↗</a>　倍率100％で印刷し、黒枠の外寸が180 mmか確認します。</p>
@@ -142,6 +154,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <strong id="degrees"></strong>
 <input id="pitch" type="range" min="-30" max="30" step="0.1" aria-label="上下角（度）" style="width:100%;padding:0;height:32px;margin:4px 0">
 <div class="grid"><button id="pitchDown">−1°</button><button id="level">水平 0°</button><button id="pitchUp">＋1°</button></div>
+<button id="resetRoll">対象のロール角だけ0°に戻す</button>
 <p>レンズの実効光軸が上向きなら＋、下向きなら−。液晶の傾斜とは別に、各台のマーカー校正で測ります。操作すると保存されます。橙色の横破線は水平の目安です。</p>
 <p>カメラの向きは手で調整します。立つと顔が切れる場合は本体を少し上に向け、着席時と立位の両方で確認してください。</p>
 </fieldset>
@@ -210,7 +223,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <details><summary>設定の初期化</summary><button id="waterReset" class="auto">漂光の設定を初期値に戻す</button></details>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.22</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.23</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -331,8 +344,54 @@ cal('Axis').onclick=()=>{
   if(Number.isFinite(c?.axisPitch)&&confirm('台'+c.panel+'の上下角だけを '+c.axisPitch+'° に更新します。マーカー中心はレンズと同じ高さですか？'))
     calibrate('apply',{id:c.id,part:'axis'});
 };
+const roomEl=k=>document.getElementById('room'+k);
+const roomSend=(action,extra={})=>exchange({cmd:'aquarium.room',action,...extra});
+roomEl('Start').onclick=()=>roomSend('start',{panel:+roomEl('Panel').value});
+for(const action of ['apply','undo','stop']){
+ roomEl(action).onclick=()=>{
+   const c=state.calibration;
+   if(!c?.room)return;
+   if(action==='apply'&&!confirm('保存可能な台のカメラ上下角とロール角を更新します。表示された値を確認しましたか？'))return;
+   roomSend(action,{id:c.id});
+ };
+}
+function renderRoom(s,busy){
+ const room=s?.calibration?.room?s.calibration:null;
+ const w=s?.aquarium;
+ roomEl('Setup').hidden=w?.roll1===undefined;
+ roomEl('Panel').disabled=roomEl('Start').disabled=busy||!!s?.calibration;
+ roomEl('stop').hidden=!room;
+ roomEl('stop').disabled=busy;
+ roomEl('undo').hidden=!room?.saved;
+ roomEl('undo').disabled=busy;
+ roomEl('apply').hidden=!room||room.saved;
+ roomEl('apply').disabled=busy||!room||!Object.values(room.results).some(r=>r.ready);
+ if(!w)return;
+ if(room){roomEl('Setup').open=true;roomEl('Panel').value=room.panel}
+ roomEl('Info').textContent=!room?'現在値　上下角 ／ ロール角':room.remaining?
+   '測定中　残り '+Math.ceil(room.remaining/1000)+' 秒':room.saved?'保存済み。「終了」まで取り消せます。':
+   '測定終了。保留の台は設定を維持します。';
+ roomEl('Results').replaceChildren();
+ const angles=(p,r)=>p+'° ／ '+r+'°';
+ for(let i=1;i<=6;i++){
+   const r=room?.results[i];
+   if(room&&!r)continue;
+   const row=document.createElement('p');
+   row.textContent='台'+i+'　'+angles(w['pitch'+i],w['roll'+i]);
+   if(r){
+     const note=r.outlier?'他台との差大・保留':room.remaining?'測定中':r.ready?(room.saved?'保存済み':'保存可'):'保留';
+     row.textContent+=r.valid?' → '+angles(r.pitch,r.roll)+'　縦線 '+r.lines+' 本　安定率 '+r.confidence+'%':
+       r.total?'　直線不足':'　応答待ち';
+     row.textContent+='　'+note;
+     row.style.color=r.ready?'#8bf6ce':'#ffdd9d';
+   }
+   roomEl('Results').append(row);
+ }
+}
 function renderCalibration(s,busy){
-  const c=s?.calibration;
+  renderRoom(s,busy);
+  const c=s?.calibration?.room?null:s?.calibration;
+  document.getElementById('markerSetup').hidden=!!s?.calibration?.room;
   document.getElementById('calibration').hidden=s?.content!=='aquarium-camera';
   if(c){document.getElementById('markerSetup').open=true;cal('Panel').value=c.panel;cal('Dist').value=c.distance}
   cal('Panel').disabled=cal('Dist').disabled=cal('Start').disabled=busy||!!c;
@@ -429,7 +488,7 @@ const angleText=n=>n===0?'水平 0°':(n>0?'上 ＋':'下 −')+Math.abs(n)+'°'
 let sliding=false;
 function reflectPitch(){
  const s=state?.aquarium;
- mount.disabled=savingContent||s?.pitch1===undefined;
+ mount.disabled=savingContent||s?.pitch1===undefined||!!state?.calibration?.room;
  if(mount.disabled||sliding)return;
  const all=mountPanel.value==='All';
  const mixed=all&&cards.some((_,i)=>s['pitch'+(i+1)]!==s.pitch1);
@@ -494,6 +553,11 @@ mountPanel.onchange=()=>{
  chosen=Number(mountPanel.value)||0;
  selectMount(mountPanel.value);showDebug(lastDiag);
 };
+document.getElementById('resetRoll').onclick=()=>{
+ const id=mountPanel.value;
+ if(confirm((id==='All'?'全6台':'台'+id)+'のロール角だけを0°に戻しますか？'))
+   sendWater({cmd:'aquarium.set',key:'roll'+id,value:0});
+};
 pitch.oninput=()=>{sliding=true;degrees.textContent=angleText(+pitch.value)};
 pitch.onpointercancel=()=>{sliding=false;reflectPitch()};
 function setPitch(value){
@@ -543,7 +607,7 @@ function reflectLens(){
  if(spacingSaved!==s.spacing){field('spacing').value=spacingSaved=s.spacing}
  field('optics').disabled=!chosen||savingContent;
  field('saveSpacing').disabled=savingContent;
- const values=s['lens'+chosen],key=[chosen,values,s['pitch'+chosen],s.scan].join();
+ const values=s['lens'+chosen],key=[chosen,values,s['pitch'+chosen],s['roll'+chosen],s.scan].join();
  if(lensKey===key)return;
  lensKey=key;mark=null;
  field('lensTitle').textContent=chosen?chosen+'台目の補正':'上の「対象」で1台を選択';
@@ -565,7 +629,9 @@ function markCamera(first){
  if(!box||!aspect){msg.textContent='この台の顔検出を待ってください';return}
  const x=field('markX'),z=field('markZ');
  if(!validNumbers([x,z]))return;
- const point={angle:Math.atan2(+x.value,+z.value),u:box[0]-.5,v:(.5-box[1])/aspect,aspect};
+ const roll=(state.aquarium['roll'+chosen]||0)*rad,u=box[0]-.5,v=(.5-box[1])/aspect;
+ const point={angle:Math.atan2(+x.value,+z.value),u:u*Math.cos(roll)-v*Math.sin(roll),
+   v:u*Math.sin(roll)+v*Math.cos(roll),aspect};
  if(first){
    mark=point;msg.textContent='1点目を記録。別の位置に移動し、数値を変更してください。';
    return;
@@ -797,7 +863,8 @@ function showDebug(data){
  ctx.fillStyle='#39b8ff28';ctx.fillRect(0,line(a),900,line(b)-line(a));
  ctx.fillStyle='#57cbff';for(const v of [a,b])ctx.fillRect(0,line(v)-2,900,4);
  const fov=state?.aquarium?.['lens'+p]?.[0]||60;
- const horizon=cy+scale*w*.5*Math.tan(tilt*rad)/Math.tan(fov*rad/2);
+ const roll=(state?.aquarium?.['roll'+p]||0)*rad;
+ const horizon=cy+scale*w*.5*Math.tan(tilt*rad)/(Math.cos(roll)*Math.tan(fov*rad/2));
  const hint=data.multi?.hints?.[p];
  if(hint&&!box){
    const [u,v,size]=hint;
@@ -806,7 +873,7 @@ function showDebug(data){
    ctx.setLineDash([]);
  }
  ctx.strokeStyle='#ffcf87';ctx.setLineDash([15,10]);ctx.lineWidth=4;
- ctx.beginPath();ctx.moveTo(0,horizon);ctx.lineTo(900,horizon);ctx.stroke();ctx.setLineDash([]);
+ ctx.beginPath();ctx.moveTo(0,horizon-cx*Math.tan(roll));ctx.lineTo(900,horizon+cx*Math.tan(roll));ctx.stroke();ctx.setLineDash([]);
  if(box){
    const x=cx+(box[0]-.5)*w*scale,y=cy+(box[1]-.5)*h*scale;
    ctx.strokeStyle=p===owner?green:'#95caff';ctx.lineWidth=5;
@@ -891,7 +958,7 @@ field('jSave').onclick=()=>{
    phases:['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'],
    batches:'detail.clock[0] anchors local frame/check times per panel. No clock sync if estimatedServerMs is null. Up to 12 frames and 4 checks per poll.'
  };
- const content={format:'aquarium-jitter/1',version:'3.9.0-rc.22',first,last,reason,marks,settings,stats,gaps,schema,rows};
+ const content={format:'aquarium-jitter/1',version:'3.9.0-rc.23',first,last,reason,marks,settings,stats,gaps,schema,rows};
  const url=URL.createObjectURL(new Blob([JSON.stringify(content)],{type:'application/json'}));
  const link=document.createElement('a');
  link.href=url;link.download='aquarium-jitter-'+first+'.json';

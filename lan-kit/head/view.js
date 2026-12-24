@@ -165,9 +165,11 @@
     const pitch=(water['pitch'+panel]||0)*Math.PI/180;
     const [fov,yaw,mount]=water['lens'+panel]||[60,0,0];
     const focal=.5/Math.tan(fov*Math.PI/360),a=yaw*Math.PI/180;
-    const dy=(y-.5)*video.videoHeight/video.videoWidth;
+    const roll=(water['roll'+panel]||0)*Math.PI/180;
+    const u=sign*(x-.5),v=(y-.5)*video.videoHeight/video.videoWidth;
+    const dx=u*Math.cos(roll)+v*Math.sin(roll),dy=v*Math.cos(roll)-u*Math.sin(roll);
     const forward=focal*Math.cos(pitch)+dy*Math.sin(pitch);
-    const dx=sign*(x-.5);
+
     const lateral=dx*Math.cos(a)+forward*Math.sin(a);
     const depth=forward*Math.cos(a)-dx*Math.sin(a);
 
@@ -179,7 +181,7 @@
     return region.euro?face:face.map(v=>+v.toFixed(4));
   }
   function closeCamera(){
-    window.setInputPreview(false);lastCrop=region=null;probeUntil=0;config='';
+    endRoom();window.setInputPreview(false);lastCrop=region=null;probeUntil=0;config='';
     results.length=0;detect=0;
     ready=busy=false;previous=[];lock=null;
     worker?.terminate();stream?.getTracks().forEach(t=>t.stop());
@@ -248,6 +250,7 @@
     return result?.map(v=>+v.toFixed(6));
   }
   function capture(){
+    if(room)return;
     if(window.markerChart&&performance.now()-window.markerChart.received<1500)return;
     if(!ready||busy||video.readyState<2||video.currentTime===stamp)return;
     // Limit sustained CPU use on slower Macs, never queue camera frames.
@@ -279,12 +282,71 @@
     region.eyes=water.fusion==='assist';
     worker.postMessage({rgba,w,h,preview:show,euro:region.euro,eyes:region.eyes},[rgba.buffer]);
   }
+  // Raw camera frames never leave this panel. Only the angles and support
+  // count enter the existing LAN poll. Drop the worker on expiry or LAN loss.
+  let room=null,roomTimeout;
+  function endRoom(){
+    if(!room)return;
+    room.job.terminate();
+    card.width=0;
+    room.canvas.remove();
+    room=null;
+  }
+  function roomPoll(mode){
+    if(!mode){endRoom();return}
+    const [id,fov]=mode;
+    if(room?.id!==id){
+      endRoom();
+      const canvas=document.createElement('canvas'),job=new Worker('head/room.js?v=1');
+      canvas.style.cssText='position:fixed;inset:0;margin:auto;max-width:100%;max-height:100%;width:100%;object-fit:contain;z-index:15';
+      document.body.appendChild(canvas);
+      const c=canvas.getContext('2d',{willReadFrequently:true});
+      const session=room={id,job,canvas,next:0,stamp:-1};
+      job.onmessage=({data:r})=>{
+        if(room!==session)return;
+        session.busy=false;
+        session.result={session:id,room:[r.valid,r.valid?+r.pitch.toFixed(3):0,r.valid?+r.roll.toFixed(3):0,r.count]};
+        const w=canvas.width,h=canvas.height;
+        c.save();c.translate(w/2,h/2);c.lineWidth=2;
+        function line(x,y,u,v,color){
+          c.strokeStyle=color;c.beginPath();c.moveTo(x,y);c.lineTo(u,v);c.stroke();
+        }
+        c.fillStyle='#071827';c.fillRect(-w/2,-h/2,w,h);
+        for(const l of r.lines)line(...l);
+        if(r.valid){
+          const [y,k]=r.horizon;
+          line(-w/2,y-k*w/2,w/2,y+k*w/2,'#ffdb47');
+          if(r.vp){
+            c.fillStyle='#ff5369';c.beginPath();c.arc(...r.vp,6,0,2*Math.PI);c.fill();
+          }
+        }
+        c.restore();
+        c.fillStyle='#071b2b';c.fillRect(0,0,w,34);
+        c.fillStyle='#c1ffef';c.font='bold 17px sans-serif';
+        c.fillText('台'+panel+'　環境校正　縦線 '+r.count+' 本　'+(r.valid?
+           '上下 '+r.pitch.toFixed(1)+'°　ロール '+r.roll.toFixed(1)+'°':'判定保留'),10,23);
+      };
+    }
+    clearTimeout(roomTimeout);roomTimeout=setTimeout(endRoom,1700);
+    if(room.busy||video.readyState<2||video.currentTime===room.stamp||performance.now()<room.next)return;
+    room.next=performance.now()+480;room.stamp=video.currentTime;
+    const w=Math.min(960,video.videoWidth),h=Math.round(w*video.videoHeight/video.videoWidth);
+    if(room.canvas.width!==w||room.canvas.height!==h){room.canvas.width=w;room.canvas.height=h}
+    const ctx=reader;
+    if(card.width!==w||card.height!==h){card.width=w;card.height=h}
+    ctx.drawImage(video,0,0,w,h);
+    const rgba=ctx.getImageData(0,0,w,h).data;
+    room.busy=true;
+    room.job.postMessage({rgba,w,h,fov,sign},[rgba.buffer]);
+  }
   async function poll(){
     if(stopped)return;
     const begin=performance.now();
     try{
       const chart=window.markerChart&&begin-window.markerChart.received<1500?window.markerChart:null;
-      const face=chart?null:observation();
+      const face=chart||room?null:observation();
+      const report=room?.result;
+      if(room)room.result=null;
       const cardData=chart?.panel===panel?{session:chart.id,marker:readCard()}:{};
       // Raw frame geometry is independent of pitch compensation and zoom.
       const multi=water.fusion==='multi'||water.fusion==='assist';
@@ -295,10 +357,11 @@
       const detail=begin<logUntil?{frames:loggedFrames.splice(0),checks:loggedChecks.splice(0),
         clock:[[begin,rtt===null?null:Date.now()+offset,rtt,sign]]}:undefined;
       const res=await fetch('/aquarium-view',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({panel,face,box,seq,drawn,detail,...cardData,...(box&&(multi||euro)&&measured?
+        body:JSON.stringify({panel,face,box,seq,drawn,detail,...report,...cardData,...(box&&(multi||euro)&&measured?
           {stamp:measured,aspect:+(video.videoWidth/video.videoHeight).toFixed(5)}:{})}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
-      const {now,eye,hint,waypoints,calibration:mode,jitter}=await res.json();
+      const {now,eye,hint,waypoints,calibration:mode,jitter,room:scene}=await res.json();
+      roomPoll(scene);
       if(!jitter||performance.now()>=logUntil)loggedFrames.length=loggedChecks.length=0;
       logUntil=jitter?performance.now()+750:0;
       window.logViewActive=!!jitter;

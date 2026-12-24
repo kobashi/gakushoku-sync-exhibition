@@ -693,6 +693,9 @@ PITCH_VALUES = (0,) + tuple(range(1, 31)) + tuple(range(-30, 0))
 WATER_OPTIONS.update(dict.fromkeys(PITCH_KEYS, PITCH_VALUES))
 
 
+ROLL_KEYS = tuple("roll%d" % n for n in range(1, 7))
+WATER_OPTIONS.update(dict.fromkeys(ROLL_KEYS, (0,)))
+
 TILT_KEYS = tuple("tilt%d" % n for n in range(1, 7))
 WATER_OPTIONS.update(dict.fromkeys(TILT_KEYS, (0,)))
 LENS_KEYS = tuple("lens%d" % n for n in range(1, 7))
@@ -783,6 +786,8 @@ def _valid_option(key, value):
         return (isinstance(value, list) and len(value) == 13 and
                 all(_is_number(x) and lo <= x <= hi for x, lo, hi in
                     zip(value, [.1,0,.1,0]*3+[10], [4,.5,5,50]*3+[300])))
+    if key in ROLL_KEYS:
+        return _is_number(value) and -10 <= value <= 10
     if key in PITCH_KEYS:
         return _is_number(value) and -30 <= value <= 30 and abs(value*10-round(value*10)) < 1e-7
     if key in TILT_KEYS:
@@ -832,7 +837,7 @@ def _water_command(cmd, data):
             new = _water_defaults()
         else:
             key, value = data.get("key"), data.get("value")
-            keys = {"tiltAll": TILT_KEYS, "pitchAll": PITCH_KEYS, "roiAll": ROI_KEYS}.get(key, (key,)) if isinstance(key, str_types) else (key,)
+            keys = {"tiltAll": TILT_KEYS, "pitchAll": PITCH_KEYS, "rollAll": ROLL_KEYS, "roiAll": ROI_KEYS}.get(key, (key,)) if isinstance(key, str_types) else (key,)
             if key == "fixedView" and CONTENT != "aquarium":
                 raise ValueError("turn off tracking first")
             if not _valid_option(keys[0], value):
@@ -845,7 +850,7 @@ def _water_command(cmd, data):
             GRID.clear()
         # Keep simulated time continuous when changing the common playback rate.
         WATER_OFFSET += now * (WATER["speed"] - new["speed"])
-        geometry = LENS_KEYS + PITCH_KEYS + ("spacing", "fusion", "scan")
+        geometry = LENS_KEYS + ROLL_KEYS + PITCH_KEYS + ("spacing", "fusion", "scan")
         with VIEW_LOCK:
             changed = any(new[k] != WATER[k] for k in geometry)
             if new["sound"] == "off":
@@ -982,6 +987,8 @@ def ctl_command(data):
         _select_content(data.get("content"), switch=True)
     elif cmd == "aquarium.grid":
         grid_command(data, now)
+    elif cmd == "aquarium.room":
+        room_command(data, now)
     elif cmd == "aquarium.calibrate":
         calibration_command(data, now)
     elif cmd == "aquarium.preview":
@@ -1185,9 +1192,12 @@ class Optics(object):
         a, b = math.radians(yaw), math.radians(settings["pitch%d" % panel])
         self.c, self.s = math.cos(a), math.sin(a)
         self.cp, self.sp = math.cos(b), math.sin(b)
+        roll = math.radians(settings.get("roll%d" % panel, 0))
+        self.cr, self.sr = math.cos(roll), math.sin(roll)
 
     def ray(self, box, aspect):
         u, v = (box[0]-.5)/self.f, (.5-box[1])/aspect/self.f
+        u,v = u*self.cr-v*self.sr, u*self.sr+v*self.cr
         z = self.cp-v*self.sp
         depth = z*self.c-u*self.s
         if depth < .2:
@@ -1203,7 +1213,8 @@ class Optics(object):
         if depth <= .15:
             return None
         k = self.f/depth
-        return [.5+k*(x*self.c-z*self.s), k*(forward*self.sp-y*self.cp), .16*k]
+        u,v = k*(x*self.c-z*self.s), k*(forward*self.sp-y*self.cp)
+        return [.5+u*self.cr-v*self.sr, u*self.sr+v*self.cr, .16*k]
 
 
 # Volatile session. CTL_LOCK protects changes to the optics; lock order is
@@ -1240,10 +1251,87 @@ def marker_point(panel, box):
                                       forward*cam.c-u*cam.s)]
 
 
+ROOM_MS = 15000
+
+
+def median_room(values):
+    a = sorted(values)
+    return (a[len(a)//2]+a[(len(a)-1)//2])*.5
+
+
+def room_state(now):
+    remaining = max(0, CAL["id"] + ROOM_MS - now)
+    rows = {}
+    for p, samples in CAL["room"].items():
+        good = [s for s in samples if s[1][0]]
+        row = rows[str(p)] = dict(total=len(samples), valid=len(good), ready=False)
+        if not good:
+            continue
+        angles = list(zip(*(s[1][1:3] for s in good)))
+        pitch, roll = [median_room(a) for a in angles]
+        stable = [s for s in good if abs(s[1][1]-pitch)<=.6 and abs(s[1][2]-roll)<=.4]
+        row.update(pitch=round(pitch,1), roll=round(roll,1),
+                   lines=int(median_room([s[1][3] for s in good])),
+                   confidence=int(100.*len(stable)/len(samples)),
+                   ready=not remaining and len(stable)>=12 and len(stable)>=.75*len(samples)
+                   and stable[-1][0]-stable[0][0]>=9000)
+    accepted = [r for r in rows.values() if r["ready"]]
+    if len(accepted)>=3:
+        a,b = [median_room([r[k] for r in accepted]) for k in ("pitch","roll")]
+        for r in accepted:
+            if abs(r["pitch"]-a)>3 or abs(r["roll"]-b)>2:
+                r.update(ready=False, outlier=True)
+    return dict(room=True, id=CAL["id"], panel=CAL["panel"], remaining=remaining,
+                results=rows, saved=CAL["saved"])
+
+
+def room_command(data, now):
+    with CTL_LOCK, VIEW_LOCK:
+        if CONTENT != "aquarium-camera":
+            raise ValueError("enable camera first")
+        action = data.get("action")
+        state = calibration_state(now)
+        if action == "start":
+            p = data.get("panel")
+            if state or type(p) is not int or not 0<=p<=6:
+                raise ValueError("busy or invalid panel")
+            GRID.clear()
+            PREVIEW.update(panel=0,until=0)
+            CAL.update(id=now,panel=p,saved=False,room={i:[] for i in ([p] if p else range(1,7))})
+            return
+        if not state or not state.get("room") or state["id"]!=data.get("id"):
+            raise ValueError("expired room session")
+        if action=="stop":
+            CAL.clear()
+            return
+        new = dict(WATER)
+        if action=="undo" and CAL["saved"]:
+            new.update(CAL["before"])
+            saved = False
+        elif action=="apply" and not CAL["saved"]:
+            changes = {}
+            for p,r in state["results"].items():
+                if r["ready"]:
+                    changes.update({"pitch"+p:r["pitch"], "roll"+p:r["roll"]})
+            if not changes:
+                raise ValueError("no reliable estimates")
+            CAL["before"] = {k:WATER[k] for k in changes}
+            new.update(changes)
+            saved = True
+        else:
+            raise ValueError("invalid room command")
+        _save_selection(CONTENT,new,CAMERA_PREF)
+        WATER.update(new)
+        CAL["saved"] = saved
+        VIEW.__init__()
+
+
 def calibration_state(now):
     if not CAL or not 0 <= now-CAL["id"] < 300000:
         CAL.clear()
         return None
+    if "room" in CAL:
+        return room_state(now)
     samples = CAL["samples"]
     samples[:] = [(t,b) for t,b in samples if now-t < 1300]
     out = dict((k,CAL[k]) for k in ("id","panel","distance","saved"))
@@ -1270,6 +1358,8 @@ def calibration_command(data, now):
     with CTL_LOCK, VIEW_LOCK:
         if CONTENT != "aquarium-camera":
             raise ValueError("enable camera first")
+        if calibration_state(now) and "room" in CAL:
+            raise ValueError("room calibration active")
         if data.get("action") == "stop":
             CAL.clear()
         elif data.get("action") == "start":
@@ -1908,7 +1998,7 @@ def handle_view(handler):
         if not 0 < length <= 6144:
             raise ValueError()
         data = json.loads(handler.rfile.read(length).decode("utf-8"))
-        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect", "marker", "session", "seq", "drawn", "detail"}:
+        if not isinstance(data, dict) or set(data) - {"panel", "face", "box", "stamp", "aspect", "marker", "room", "session", "seq", "drawn", "detail"}:
             raise ValueError()
         detail = data.get("detail")
         if detail is not None and not valid_jitter_detail(detail):
@@ -1919,6 +2009,12 @@ def handle_view(handler):
             raise ValueError()
         if drawn is not None and (not isinstance(drawn, list) or len(drawn) != 3 or
                                   not all(_is_number(x) and -2000 <= x <= 2000 for x in drawn)):
+            raise ValueError()
+        room = data.get("room")
+        if room is not None and (not isinstance(room,list) or len(room)!=4 or
+                type(room[0]) is not bool or type(room[3]) is not int or
+                not all(_is_number(x) and abs(x)<=limit for x,limit in zip(room[1:],[30,10,48])) or
+                room[3]<0 or (room[0] and room[3]<5)):
             raise ValueError()
         marker = data.get("marker")
         if marker is not None and (not isinstance(marker,list) or len(marker)!=4 or
@@ -1949,10 +2045,19 @@ def handle_view(handler):
         return
     with VIEW_LOCK:
         now = int(time.time()*1000)
-        if CAL and data.get("session")==CAL["id"] and panel==CAL["panel"]:
+        if "room" in CAL:
+            if (room and data.get("session")==CAL["id"] and panel in CAL["room"]
+                    and 0<=now-CAL["id"]<ROOM_MS):
+                rows = CAL["room"][panel]
+                if not rows or now-rows[-1][0]>=300:
+                    rows.append((now,room))
+        elif CAL and data.get("session")==CAL["id"] and panel==CAL["panel"]:
             if marker is not None:
                 if CAL["samples"] and now-CAL["samples"][-1][0] > 420:
                     CAL["samples"] = []
+                cam = Optics(WATER, panel)
+                u,v,w,h = marker
+                marker = [u*cam.cr-v*cam.sr,u*cam.sr+v*cam.cr,w,h]
                 CAL["samples"].append((now,marker))
                 CAL["samples"] = CAL["samples"][-12:]
         snap = VIEW.update(now, panel, face, box, stamp, aspect, seq)
@@ -1963,7 +2068,11 @@ def handle_view(handler):
         elif now >= DEBUG_UNTIL:
             VIEW.history.clear()
         if CAL:
-            snap["calibration"] = calibration_state(now)
+            if "room" in CAL and 0<=now-CAL["id"]<ROOM_MS:
+                if panel in CAL["room"]:
+                    snap["room"] = [CAL["id"], WATER["lens%d"%panel][0]]
+            elif "room" not in CAL:
+                snap["calibration"] = calibration_state(now)
     _send_json(handler, 200, snap)
 
 

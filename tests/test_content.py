@@ -426,6 +426,61 @@ class Selection(unittest.TestCase):
         self.assertIsNone(model.target(1900, 3, {}))
         self.assertFalse(model.trail)
 
+    def test_room_calibration_selection_undo_timeout(self):
+        cmd=self.server['ctl_command']
+        def room(action,**kw):
+            return cmd(dict(cmd='aquarium.room',action=action,**kw))
+        with self.assertRaises(ValueError):
+            room('start',panel=0)
+        self.select('aquarium-camera')
+        with patch('time.time',return_value=1000):
+            sid=room('start',panel=0)['calibration']['id']
+            with self.assertRaises(ValueError):
+                room('apply',id=sid)
+            with self.assertRaises(ValueError):
+                cmd(dict(cmd='aquarium.calibrate',action='start',panel=3,distance=1000))
+        def send(p,row):
+            req=Request('/aquarium-view',dict(panel=p,face=None,session=sid,room=row))
+            self.server['handle_view'](req)
+            return req.code
+        for n in range(30):
+            with patch('time.time',return_value=1000+.5*n):
+                for i in [1,2,3,4,5]:
+                    a=8 if i==4 else (-4 if i==5 and n%2 else -2.3)
+                    self.assertEqual(send(i,[True,a,.4,12]),200)
+                self.assertEqual(send(6,[True,0,0,2]),400)
+        with patch('time.time',return_value=1016):
+            r=self.server['ctl_snapshot']()['calibration']['results']
+            self.assertTrue(r['4']['outlier'])
+            self.assertFalse(r['5']['ready'])
+            self.assertFalse(r['6']['ready'])
+            with self.assertRaises(ValueError):
+                room('apply',id=sid+1)
+            w=room('apply',id=sid)['aquarium']
+            self.assertEqual([w['pitch%d'%i] for i in range(1,7)],[-2.3]*3+[0]*3)
+            self.assertEqual(w['roll1'],.4)
+            self.assertEqual(w['tilt1'],0)
+            self.assertEqual(w['lens1'],[60,0,0])
+            self.assertEqual(room('undo',id=sid)['aquarium']['pitch1'],0)
+            self.assertIsNone(room('stop',id=sid)['calibration'])
+            sid=room('start',panel=2)['calibration']['id']
+            self.assertEqual(send(1,[True,-1,2,10]),200)
+            self.assertEqual(list(self.server['CAL']['room']),[2])
+        with patch('time.time',return_value=1317):
+            self.assertIsNone(self.server['ctl_snapshot']()['calibration'])
+            with self.assertRaises(ValueError):
+                room('apply',id=sid)
+
+    def test_roll_ray_project_roundtrip(self):
+        w=self.server['_water_defaults']()
+        w.update(roll2=-4.3,pitch2=8.1,lens2=[60,3,19])
+        cam=self.server['Optics'](w,2)
+        for xyz in [(0,.45,3.),(-.9,-.5,2.)]:
+            u,v,s=cam.project(xyz)
+            x,y,_=cam.ray([u,.5+v*16/9,s,.12],16/9)
+            self.assertAlmostEqual(x*xyz[2]+cam.x,xyz[0])
+            self.assertAlmostEqual(y*xyz[2]+cam.y,xyz[1])
+
     def test_independent_axis_calibration(self):
         import math
         self.select('aquarium-camera')
