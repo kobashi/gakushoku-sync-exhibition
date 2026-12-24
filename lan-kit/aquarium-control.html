@@ -210,7 +210,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <details><summary>設定の初期化</summary><button id="waterReset" class="auto">漂光の設定を初期値に戻す</button></details>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.20</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.21</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -875,7 +875,7 @@ field('jSave').onclick=()=>{
    phases:['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'],
    batches:'detail.clock[0] anchors local frame/check times per panel. No clock sync if estimatedServerMs is null. Up to 12 frames and 4 checks per poll.'
  };
- const content={format:'aquarium-jitter/1',version:'3.9.0-rc.20',first,last,reason,marks,settings,stats,gaps,schema,rows};
+ const content={format:'aquarium-jitter/1',version:'3.9.0-rc.21',first,last,reason,marks,settings,stats,gaps,schema,rows};
  const url=URL.createObjectURL(new Blob([JSON.stringify(content)],{type:'application/json'}));
  const link=document.createElement('a');
  link.href=url;link.download='aquarium-jitter-'+first+'.json';

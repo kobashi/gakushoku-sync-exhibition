@@ -131,7 +131,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.20',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.21',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -177,6 +177,7 @@ function program(v,f){
   if(!gl.getProgramParameter(p,gl.LINK_STATUS)) fail(gl.getProgramInfoLog(p));
   gl.useProgram(p);
   gl.uniform1i(gl.getUniformLocation(p,'n'),1);
+  gl.uniform1i(gl.getUniformLocation(p,'bedMap'),3);
   gl.uniform1i(gl.getUniformLocation(p,'innerMap'),2);
   const loc={};
   return (...args)=>{
@@ -285,10 +286,36 @@ vec3 waterAt(vec2 pos,out float sun){
  return vec3(.003,.026,.077)+vec3(.014,.38,.51)*l+vec3(.0,.045,.09)*(1.-y);
 }
 `;
+// One tile shared across all panels. Bake sand relief (R), light folds (G)
+// and displacement (B) once; no simulation or framebuffer in the draw loop.
+function paintBed(ctx,w,h){
+ const img=ctx.createImageData(w,h);
+ let seed=3519;
+ for(let j=0;j<h;j++){
+   const z=j*TAU/h;
+   for(let i=0;i<w;i++){
+     const x=i*TAU/w,k=4*(j*w+i);
+     const u=x+.19*sin(2*z+x)+.08*sin(4*x-z);
+     const v=z+.16*sin(x+z)+.07*cos(3*x-2*z);
+     const phase=8*v+2*u+.56*sin(5*u+v);
+     seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+     img.data[k]=133+42*sin(phase)+19*sin(2*phase+.6)+12*cos(2*u+v)+((seed>>>26)-32);
+     const fold=sin(5*u+v)+cos(5*v-u)+.55*sin(4*u-4*v);
+     img.data[k+1]=255/(1+48*fold*fold);
+     img.data[k+2]=128+65*sin(3*u-v)+57*cos(2*v+u);
+     img.data[k+3]=255;
+   }
+ }
+ ctx.putImageData(img,0,0);
+}
+const bed=texture(256,256,paintBed,true);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
 const bg=program(`
 attribute vec3 a;uniform vec2 view;varying vec2 uv;
 void main(){uv=vec2(view.x+a.x*view.y,a.y);gl_Position=vec4(a.x*2.-1.,1.-2.*a.y,0.,1.);}`,`
 varying vec2 uv;
+uniform sampler2D bedMap;
 uniform vec4 eye;uniform vec3 light;uniform float crest,level;uniform vec4 screen;
 ${waterShader}
 void main(){
@@ -323,22 +350,38 @@ void main(){
      // Approximate the reflected water column with a directional gradient.
      float mu=max(0.,dot(incident,normal));
      float airCos=sqrt(max(0.,1.-1.333*1.333*(1.-mu*mu)));
-     float transmission=.98*(1.-pow(1.-airCos,5.));
+     // Schlick approximation from the water side. At total internal
+     // reflection airCos is zero and only reflected light remains.
+     float fresnel=.0204+.9796*pow(1.-airCos,5.);
      float sheen=1.-smoothstep(.02,.37,abs(reflected.y-.12));
      float glint=sheen*sheen*sheen;
+     float streak=1.-smoothstep(.015,.14,abs(reflected.y-.065+.12*swell.x));
      vec3 deep=vec3(.008,.112,.19)+base*.37;
-     vec3 silver=vec3(.055,.39,.49)+vec3(.49,.64,.63)*glint;
-     vec3 reflection=mix(deep,silver,clamp(sheen*(.34+.85*sun),0.,1.));
+     vec3 silver=vec3(.085,.44,.55)+vec3(.39,.53,.54)*glint;
+     silver+=vec3(.42,.47,.44)*streak*(.42+.58*sun);
+     vec3 reflection=mix(deep,silver,clamp(sheen*(.53+.72*sun),0.,1.));
      vec3 sky=vec3(.56,.88,.97)*(.65+.48*sun);
-     float veil=1.-.58*smoothstep(.38,1.,z/screen.z);
-     base=mix(base,mix(reflection,sky,transmission),.89*veil);
+     float veil=1.-.36*smoothstep(.38,1.,z/screen.z);
+     base=mix(base,mix(sky,reflection,fresnel),.95*veil);
    }
  }else if(ray.y>.0005){
    float z=glassZ+(.5+screen.w-glass.y)/ray.y;
    if(z<screen.z){
      vec2 uvFloor=vec2(glass.x+ray.x*(z-glassZ),z);
-     float grain=texture2D(n,uvFloor*.15).g;
-     base=mix(base,vec3(.12,.25,.24)*(.68+.45*grain),1.-.81*smoothstep(0.,screen.z,z));
+     // Keep the ripples anchored to the floor. Only light drifts.
+     vec2 sandUV=uvFloor*vec2(.62,.31);
+     vec3 sand=texture2D(bedMap,sandUV).rgb;
+     float dist=clamp(z/screen.z,0.,1.);
+     vec2 shift=flow*2.1+vec2(.048,-.035)*(sand.b-.5);
+     vec2 cell=texture2D(bedMap,uvFloor*vec2(.97,.28)+shift,-.65).gb;
+     float focus=texture2D(bedMap,uvFloor.yx*vec2(.22,-.83)-shift.yx+.06*cell.y,-.55).g;
+     float caustic=(.62*cell.x+.55*focus)*(.36+.64*sun);
+     float relief=(sand.r-.5)*(.99-.64*dist);
+     vec3 sandColor=vec3(.203,.33,.31)*(.83+relief+.21*sun);
+     sandColor+=vec3(.25,.41,.37)*caustic;
+     vec3 trans=vec3(1.)-dist*vec3(.91,.75,.59);
+     vec3 seabed=mix(vec3(.012,.122,.189)+.25*base,sandColor,trans);
+     base=mix(seabed,base,.85*smoothstep(.66,1.,dist));
    }
  }
  float beam=max(0.,1.-abs(uv.x-crest+.22*uv.y)*.87);
@@ -395,7 +438,8 @@ void main(){
  float l=.033+.081*key+.203*edge+.154*m.r+.14*m.g+.19*m.b;
  l+=frill*(.065+.03*surf.z)+rim*.21;
  vec3 col=tint*l*glow+vec3(.52,.72,.82)*(.37*pow(key,21.)+.21*edge*edge+.14*rim);
- col*=mix(vec3(1.),vec3(.065,.21,.38),haze);
+ // Premultiplied bell: attenuate the specular rim without filling transparent pixels.
+ col*=mix(vec3(1.08),vec3(.055,.19,.32),haze);
  float alpha=0.;
  if(detail>.5){
    vec3 organ=texture2D(innerMap,lens.zw,2.*depthFade).rgb*(1.-haze);
@@ -581,7 +625,8 @@ void main(){
    }
  }
  vec3 absorption=exp(-haze*mix(vec3(2.8,1.15,.56),vec3(1.52,.92,.52),tropical));
- gl_FragColor=skin*vec4(shine*absorption,1.-.51*haze);
+ vec3 pigment=skin.rgb*shine*absorption;
+ gl_FragColor=vec4(mix(pigment,vec3(.012,.147,.222),.55*haze*haze),skin.a*(1.-.42*haze));
 }`);
 // Ventral view through glass. The shell lies behind the mantle and the muscular foot.
 const snail=texture(512,512,c=>{
@@ -942,16 +987,19 @@ void main(){
 }`,`
 uniform vec3 light;
 uniform vec2 flow;
-uniform sampler2D n;
+uniform sampler2D n,bedMap;
 varying vec3 color,world;
 void main(){
  vec2 uv=world.xy+world.z*vec2(.57,.31);
  vec3 grains=texture2D(n,fract(uv*vec2(2.1,2.9))).rgb;
  float ray=texture2D(n,vec2(.095*(uv.x+.28*uv.y)+flow.x,flow.y)).r;
  float depth=clamp(world.z,0.,1.);
- vec3 base=color*(.59+.31*grains.r+.18*grains.g+.41*texture2D(n,fract(uv*.18)).g)*(.72+.62*ray);
- vec3 fog=vec3(.003,.099,.17)*(.6+.7*ray);
- vec3 col=mix(base,fog,depth*depth*.84)*light;
+ vec3 patchLight=texture2D(bedMap,uv*vec2(.97,.78)+flow*2.1).rgb;
+ vec3 base=color*(.71+.31*grains.r+.18*grains.g+.26*patchLight.b)*(.72+.62*ray);
+ base+=vec3(.09,.21,.19)*patchLight.g*(.25+.75*ray)*(1.-depth);
+ vec3 fog=vec3(.008,.142,.212)*(.81+.44*ray);
+ vec3 trans=vec3(1.)-depth*vec3(.77,.43,.27);
+ vec3 col=mix(base*trans*(1.16-.18*depth),fog,depth*depth*.90)*light;
  gl_FragColor=vec4(col,1.);
 }`);
 function buildReef(layer){
@@ -1271,6 +1319,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  const flow=[.31+.043*sin(slow*4)+.0018*sin(slow*96),.27+.024*cos(slow*7)+.0016*cos(slow*133)];
  gl.activeTexture(gl.TEXTURE1);noise();
  gl.activeTexture(gl.TEXTURE2);organs();
+ gl.activeTexture(gl.TEXTURE3);bed();
  gl.activeTexture(gl.TEXTURE0);
  bg('level',.5-(water.surface||175)*.001/glassH,'screen',screen,'light',light,'crest',crest,'view',view,'flow',flow,'eye',eye);quad();
  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
@@ -1311,7 +1360,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    gl.blendFunc(gl.ONE,gl.ONE);
    membrane();
    const color=hero?[.36,.88,1]:i%4===0?[.77,.45,1]:i%3===0?[.27,1,.87]:[.32,.68,1];
-   const tint=color.map((a,k)=>a*(far?.66:hero?1:.79)*Math.exp(-depth*[2.38,1.36,.85][k]));
+   const tint=color.map((a,k)=>a*(far?.64:hero?1:.82)*Math.exp(-depth*[2.38,1.36,.85][k]));
    const flash=Math.max(0,1-Math.abs(x-crest)/1.25);
    const glow=water.glow*(1+.43*(.5+.5*sin(phase-.7))**3)+1.35*flash*flash+warningGlow(age,i);
    const args=['view',view,'center',[x,y],'rot',[cos(angle),sin(angle)],'radius',r,'tint',tint];
