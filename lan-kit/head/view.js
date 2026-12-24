@@ -87,6 +87,13 @@
     info.textContent=region.state+' ×'+(1/region.w).toFixed(2)+'　原画 '+video.videoWidth+'×'+video.videoHeight+
       (lock&&performance.now()-observed<400?'　顔幅 約'+Math.round(lock[2]*sample.width/region.w)+'px':'')+
       '　前回 '+detect+'ms　過去5秒の候補 '+results.filter(r=>r.hit).length+'/'+results.length;
+    if(lock&&performance.now()-observed<400){
+      const [x,y]=lock;
+      const pct=v=>(100*v).toFixed(1)+'%';
+      info.textContent+='　追跡点Y　原画 '+pct(y)+' ／ 切出内 '+pct((y-region.y)/region.h);
+      guide.strokeStyle='#ff70ac';guide.lineWidth=2;guide.beginPath();
+      guide.arc(x*original.width,y*original.height,6,0,Math.PI*2);guide.stroke();
+    }
     if(!overlay.isConnected)document.body.appendChild(overlay);
     inspectPixel();
     clearTimeout(clearFrame);clearFrame=setTimeout(clearPreview,1300);
@@ -186,7 +193,7 @@
         width:{ideal:hd?1280:640},height:{ideal:hd?720:480},resizeMode:{ideal:'none'},frameRate:{ideal:10,max:15}}});
       if(stopped){closeCamera();return}
       video.srcObject=stream;await video.play();
-      worker=new Worker('head/detect.js?v=5'+(requested==='pico'?'&engine=pico':''));
+      worker=new Worker('head/detect.js?v=6'+(requested==='pico'?'&engine=pico':''));
       const failure=()=>{camera='detector';closeCamera()};
       worker.onerror=failure;
       worker.onmessage=({data})=>{
@@ -203,7 +210,7 @@
         results.push({at:now,hit:detect<350&&data.length>0});
         // Return to full camera coordinates before matching or correcting pitch.
         const boxes=detect<350?scan.restore(region,data):[];
-        if(region.euro!==(water.motion==='euro'))return;
+        if(region.euro!==(water.motion==='euro')||region.eyes!==(water.fusion==='assist'))return;
         region.logging=now<logUntil;
         const confirmed=confirm(boxes);
         if(region.logging){
@@ -248,7 +255,7 @@
     stamp=video.currentTime;
     const [start,end,width]=water['roi'+panel]||[0,100,384];
     const W=video.videoWidth,H=video.videoHeight,top=start/100,fraction=(end-start)/100;
-    const w=Math.min(width,W),key=[W,H,start,end,w,water.motion==='euro'].join();
+    const w=Math.min(width,W),key=[W,H,start,end,w,water.motion==='euro',water.fusion==='assist'].join();
     if(config!==key){
       config=key;scan=new ZoomScan(hd,panel);lastCrop=null;probeUntil=0;
       previous=[];lock=null;results.length=0;
@@ -269,7 +276,8 @@
     busy=true;sent=performance.now();
     captured=rtt===null?0:Math.round(Date.now()+offset);
     region.euro=water.motion==='euro';
-    worker.postMessage({rgba,w,h,preview:show,euro:region.euro},[rgba.buffer]);
+    region.eyes=water.fusion==='assist';
+    worker.postMessage({rgba,w,h,preview:show,euro:region.euro,eyes:region.eyes},[rgba.buffer]);
   }
   async function poll(){
     if(stopped)return;
@@ -279,7 +287,7 @@
       const face=chart?null:observation();
       const cardData=chart?.panel===panel?{session:chart.id,marker:readCard()}:{};
       // Raw frame geometry is independent of pitch compensation and zoom.
-      const multi=water.fusion==='multi';
+      const multi=water.fusion==='multi'||water.fusion==='assist';
       const euro=water.motion==='euro',extended=!!water.euroTune;
       const box=face&&(cameraDebug||multi||euro)&&lock[3]?[sign<0?1-lock[0]:lock[0],lock[1],lock[2],lock[3]].map(v=>euro?v:+v.toFixed(4)):undefined;
       const seq=extended&&face?sampleId:undefined;

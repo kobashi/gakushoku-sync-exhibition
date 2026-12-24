@@ -11,9 +11,9 @@ function inspect(input,W,H,channels){
 }
 // YuNet already returns five landmarks. Keep them in the worker.
 // The eye midpoint and nose approximate the box centre after vertical alignment.
-function landmarkFace(f,w,h){
+function landmarkFace(f,w,h,eyes=false){
   const {x,y,width,height,k}=f;
-  const box=[x/w,y/h,width/w,height/h];
+  const box=[x/w,eyes?Math.max(0,(y-.12*height)/h):y/h,width/w,height/h];
   if(!k)return box;
   const [lx,ly,rx,ry,nx,ny]=k;
   const ipd=Math.hypot(rx-lx,ry-ly);
@@ -23,8 +23,8 @@ function landmarkFace(f,w,h){
       Math.abs(nx-mx)<.4*ipd&&Math.abs(ny-y)<.23*height))return box;
   // Limit depth changes on turns. 63 mm eye spacing and 160 mm face width.
   const equivalent=Math.min(1.12*width,Math.max(.88*width,ipd*160/63));
-  return [Math.min(1,Math.max(0,(x+2*mx+nx)/(4*w))),
-          Math.min(1,Math.max(0,(y+2*(my+.12*height)+ny)/(4*h))),
+  return [Math.min(1,Math.max(0,eyes?mx/w:(x+2*mx+nx)/(4*w))),
+          Math.min(1,Math.max(0,eyes?my/h:(y+2*(my+.12*height)+ny)/(4*h))),
           Math.min(1,(.7*width+.3*equivalent)/w),height/h];
 }
 async function yunet(){
@@ -34,7 +34,7 @@ async function yunet(){
   ort.env.wasm.simd=true;
   const session=await ort.InferenceSession.create('yunet.onnx',{executionProviders:['wasm']});
   let input;
-  return async ({rgba,w,h,preview,euro})=>{
+  return async ({rgba,w,h,preview,euro,eyes})=>{
     // YuNet uses BGR planes in [0,255]. Pad to multiples of the largest stride.
     const W=Math.ceil(w/32)*32,H=Math.ceil(h/32)*32,n=W*H;
     if(!input||input.length!==3*n)input=new Float32Array(3*n);
@@ -57,7 +57,7 @@ async function yunet(){
         const x=(i%cols+box[4*i])*s,y=(Math.floor(i/cols)+box[4*i+1])*s;
         const width=Math.exp(box[4*i+2])*s,height=Math.exp(box[4*i+3])*s;
         if(x<0||x>w||y<0||y>h||width<.04*w||width>w||height>h*1.2)continue;
-        const pts=euro&&out['kps_'+s]?.data;
+        const pts=(euro||eyes)&&out['kps_'+s]?.data;
         const k=pts&&Array.from({length:6},(_,j)=>
           ((j%2?Math.floor(i/cols):i%cols)+pts[10*i+j])*s);
         hits.push({x,y,width,height,score,k});
@@ -70,7 +70,7 @@ async function yunet(){
                        Math.abs(a.y-b.y)<(a.height+b.height)*.29))continue;
       faces.push(a);
     }
-    return faces.sort((a,b)=>b.width-a.width).slice(0,6).map(f=>landmarkFace(f,w,h));
+    return faces.sort((a,b)=>b.width-a.width).slice(0,6).map(f=>landmarkFace(f,w,h,eyes));
   };
 }
 

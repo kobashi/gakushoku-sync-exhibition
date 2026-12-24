@@ -426,6 +426,63 @@ class Selection(unittest.TestCase):
         self.assertIsNone(model.target(1900, 3, {}))
         self.assertFalse(model.trail)
 
+    def test_independent_axis_calibration(self):
+        import math
+        self.select('aquarium-camera')
+        cmd=self.server['ctl_command']
+        for key,value in [('tiltAll',8),('lens2',[60,2,4]),('eyeOffset',-80)]:
+            cmd(dict(cmd='aquarium.set',key=key,value=value))
+        for pitch in (-3.4,0,7.9):
+            with patch('time.time',return_value=1000):
+                session=cmd(dict(cmd='aquarium.calibrate',action='start',panel=2,distance=1000))['calibration']
+            f=.5/math.tan(math.radians(30))
+            b=math.radians(pitch)
+            box=[0,-f*math.tan(b),.18*f/math.cos(b),.18*f/math.cos(b)**2]
+            self.server['CAL']['samples']=[(1000000+i*125,box) for i in range(9)]
+            with patch('time.time',return_value=1001):
+                state=self.server['calibration_state'](1001000)
+                self.assertEqual(state['axisPitch'],pitch)
+                self.assertEqual(state['fit'][2],pitch)
+                result=cmd(dict(cmd='aquarium.calibrate',action='apply',part='axis',id=session['id']))['aquarium']
+            self.assertEqual(result['pitch2'],pitch)
+            self.assertEqual(result['pitch3'],0)
+            self.assertEqual(result['lens2'],[60,2,4])
+            self.assertEqual((result['tilt2'],result['eyeOffset']),(8,-80))
+        self.start()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['pitch2'],7.9)
+
+    def test_distance_assist(self):
+        self.select('aquarium-camera')
+        cmd=self.server['ctl_command']
+        cmd(dict(cmd='aquarium.set',key='fusion',value='assist'))
+        v=self.server['Viewpoint']()
+        v.owner=2
+        target=[2.,.3,.138564/3]
+        m=v.multi
+        m.members=[1,2,5]
+        m.error=.02
+        m.measurement=[1.,.9,3.3]
+        for i in range(12):
+            at=1000+i*125
+            v.samples[2]=(i,at)
+            m.at=at
+            p=v.assisted(target,at)
+            self.assertEqual(p,v.assisted(target,at))
+            self.assertAlmostEqual((p[0]-1.5)*p[2],.5*target[2])
+            self.assertAlmostEqual(p[1]*p[2],.3*target[2])
+        self.assertGreater(v.range_scale,1.02)
+        self.assertLess(v.range_scale,1.05)
+        m.members=[2,3]
+        for i in range(12,55):
+            at=1000+i*125
+            v.samples[2]=(i,at)
+            m.at=at
+            v.assisted(target,at)
+        self.assertAlmostEqual(v.range_scale,1.,delta=.002)
+        v.owner=3
+        v.samples[3]=(56,8000)
+        self.assertEqual(v.assisted(target,8000),target)
+
     def test_marker_session(self):
         command=self.server['ctl_command']
         def change(action,**kw):

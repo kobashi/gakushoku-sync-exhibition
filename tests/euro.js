@@ -9,6 +9,9 @@ assert.deepEqual(raw,[.25,.4,.125,.35]);
 assert.deepEqual(locate({...face,k:[95,71,98,71,100,80]},400,200),raw);
 const key=locate({...face,k:[91,71,113,71,101,80]},400,200);
 assert(key[0]>.25&&key[0]<.26&&key[2]>.125);
+const eyes=locate({...face,k:[91,71,113,71,101,80]},400,200,true);
+assert.deepEqual(eyes.slice(0,2),[102/400,71/200]);
+assert.equal(locate(face,400,200,true)[1],(80-.12*70)/200);
 const track=new Function(`
  let probeUntil=0,previous=[],lock=null,observed=0,measured=0,captured=0,region={euro:true};
  const performance={now:()=>captured};

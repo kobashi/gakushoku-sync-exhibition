@@ -77,12 +77,12 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <details id="markerSetup"><summary>実寸マーカーでカメラを校正</summary>
 <a href="/aquarium-debug.html#marker" target="_blank" rel="noopener">校正の手順を見る ↗</a>
 <p><a href="/head/marker-180mm.pdf" target="_blank" rel="noopener">A4マーカーを開く ↗</a>　倍率100％で印刷し、黒枠の外寸が180 mmか確認します。</p>
-<p>マーカーの中心を対象カメラと同じ高さで真正面に置き、紙を画面と平行にします。レンズから紙までの距離を測って入力してください。</p>
+<p>マーカーの中心を対象カメラと同じ高さで真正面に置き、紙を鉛直に立てます。上から見て6台の並びと平行にします。液晶の傾斜には合わせません。レンズから紙までの距離を測って入力してください。</p>
 <p><label>対象 <select id="calPanel"><option value="1">台1</option><option value="2">台2</option><option value="3">台3</option><option value="4">台4</option><option value="5">台5</option><option value="6">台6</option></select></label>
-<label>基準距離 <input type="number" id="calDist" style="width:6em" min="900" max="2500" step="1" value="1500" required> mm</label></p>
+<label>基準距離 <input type="number" id="calDist" style="width:6em" min="900" max="2500" step="1" value="1000" required> mm</label></p>
 <p id="calStatus" role="status" style="color:#94efdc;min-height:3em"></p>
-<div class="grid"><button id="calStart">校正開始</button><button id="calSave">測定値を保存</button><button id="calEnd">終了</button></div>
-<p>開始すると6面に的を表示し、5分後に自動終了します。保存後は紙を平行に保って動かし、青い奥の的と橙の手前の的の移動を確認します。白い的は固定です。</p>
+<div class="grid"><button id="calStart">校正開始</button><button id="calSave">測定値を保存</button><button id="calAxis">上下角だけ保存</button><button id="calEnd">終了</button></div>
+<p>画角が未校正なら「測定値を保存」で画角・左右角・上下角を保存。校正済みの画角を使う場合は「上下角だけ保存」。目線補正と液晶傾斜は変更しません。開始すると6面に的を表示し、5分後に自動終了します。保存後は紙を平行に保って動かし、青い奥の的と橙の手前の的の移動を確認します。白い的は固定です。</p>
 </details></section>
 <section id="diagnostics" hidden>
 <style>
@@ -125,7 +125,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <details id="seaPanel"><summary>水面と共有視点</summary>
 
 <output id="seaInfo"></output>
-<p>いつもの観覧位置で静止して合わせます。補正は全台共通で、追従中の仮想視点にだけ適用します。水面の割合は遠方の減光を含まない目安です。</p>
+<p>実際の高さを再現するときは「補正なし」。中央に合わせるボタンは演出用で、光軸の校正は行いません。補正は全台共通で、追従中の仮想視点にだけ適用します。水面の割合は遠方の減光を含まない目安です。</p>
 <button id="eyeCenter" disabled>今の目線を液晶中心に合わせる</button>
 <div class="grid"><button id="eyeDown">下げる 2 cm</button><button id="eyeReset">補正なし</button><button id="eyeUp">上げる 2 cm</button></div>
 </details>
@@ -140,9 +140,9 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <option value="4">4台目</option><option value="5">5台目</option><option value="6">6台目</option>
 </select></label>
 <strong id="degrees"></strong>
-<input id="pitch" type="range" min="-30" max="30" step="1" aria-label="上下角（度）" style="width:100%;padding:0;height:32px;margin:4px 0">
+<input id="pitch" type="range" min="-30" max="30" step="0.1" aria-label="上下角（度）" style="width:100%;padding:0;height:32px;margin:4px 0">
 <div class="grid"><button id="pitchDown">−1°</button><button id="level">水平 0°</button><button id="pitchUp">＋1°</button></div>
-<p>本体を上に向けたら＋、下に向けたら−。操作すると保存されます。橙色の横破線は水平の目安です。</p>
+<p>レンズの実効光軸が上向きなら＋、下向きなら−。液晶の傾斜とは別に、各台のマーカー校正で測ります。操作すると保存されます。橙色の横破線は水平の目安です。</p>
 <p>カメラの向きは手で調整します。立つと顔が切れる場合は本体を少し上に向け、着席時と立位の両方で確認してください。</p>
 </fieldset>
 </details>
@@ -210,7 +210,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
     <div class="note" style="margin-top:10px">設定は全台で共有し、次回起動後も維持します。光の波は1回だけ再生します。</div>
     <details><summary>設定の初期化</summary><button id="waterReset" class="auto">漂光の設定を初期値に戻す</button></details>
 </section>
-<small>展示LAN専用　認証なし　v3.9.0-rc.21</small>
+<small>展示LAN専用　認証なし　v3.9.0-rc.22</small>
 </main>
 <script>
 const counts=[0,2,5,10,15,25,35,50].map(n=>[n?n+'匹':'なし',n]);
@@ -228,7 +228,7 @@ var waterFields = [
   ['tank','水槽の奥行き',[['1.8 m',1800],['2.8 m',2800],['3.8 m',3800]]],
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
   ['motion','視点の追従',[['撮影向け','film'],['新方式 One Euro','euro'],['従来','classic']]],
-  ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['単眼で比較','single']]],
+  ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['主カメラ＋距離補助','assist'],['単眼で比較','single']]],
   ['scan','カメラ探索（変更時は全台再読み込み）',[['固定範囲','fixed'],['自動ズーム','auto'],['自動ズーム＋HD','hd']]],
   ['detector','顔検出方式（変更時は全台再読み込み）',[['YuNet・標準','yunet'],['pico・予備','pico']]],
   ['gain','視差の強さ',[['弱',.5],['標準',1],['強',1.35]]]
@@ -326,18 +326,28 @@ cal('Save').onclick=()=>{
   const c=state?.calibration;
   if(c?.fit&&confirm('台'+c.panel+'の画角と取付角を更新します。マーカーは正面 '+c.distance+' mm の位置ですか？'))calibrate('apply',{id:c.id});
 };
+cal('Axis').onclick=()=>{
+  const c=state?.calibration;
+  if(Number.isFinite(c?.axisPitch)&&confirm('台'+c.panel+'の上下角だけを '+c.axisPitch+'° に更新します。マーカー中心はレンズと同じ高さですか？'))
+    calibrate('apply',{id:c.id,part:'axis'});
+};
 function renderCalibration(s,busy){
   const c=s?.calibration;
   document.getElementById('calibration').hidden=s?.content!=='aquarium-camera';
   if(c){document.getElementById('markerSetup').open=true;cal('Panel').value=c.panel;cal('Dist').value=c.distance}
   cal('Panel').disabled=cal('Dist').disabled=cal('Start').disabled=busy||!!c;
   cal('Save').disabled=busy||!c?.fit||c.saved;
+  cal('Axis').disabled=busy||!Number.isFinite(c?.axisPitch)||c.saved;
   cal('End').disabled=busy||!c;
   const values=c?.saved?[...s.aquarium['lens'+c.panel].slice(0,2),s.aquarium['pitch'+c.panel]]:c?.fit;
-  cal('Status').textContent=!c?'1台ずつ校正します。':(c.saved?'保存済み　':'')+
+  const panel=c?.panel||cal('Panel').value;
+  const w=s?.aquarium;
+  const angles=w?'台'+panel+'　現在値　光軸 '+w['pitch'+panel]+'° ／ 液晶 '+w['tilt'+panel]+'°　':'';
+  cal('Status').textContent=angles+(!c?'1台ずつ校正します。':(c.saved?'保存済み　':'')+
+    (!c.saved&&Number.isFinite(c.axisPitch)?'上下角のみ '+c.axisPitch+'°（既存画角） ／ 一括校正　':'')+
     (values?'水平画角 '+values[0]+'°　左右 '+values[1]+'°　上下 '+values[2]+'°　':'')+
     (!c.point?'マーカーを探しています':c.fit===null&&!c.saved?'距離と紙の向きを確認してください':
-    !values?'そのまま静止してください':'現在のXYZ（mm） '+c.point.map(x=>Math.round(x*1000)).join(' / '));
+    !values?'そのまま静止してください':'現在のXYZ（mm） '+c.point.map(x=>Math.round(x*1000)).join(' / ')));
 }
 const gridEl=id=>document.getElementById('grid'+id);
 gridEl('Pattern').onchange=()=>{
@@ -488,7 +498,7 @@ pitch.oninput=()=>{sliding=true;degrees.textContent=angleText(+pitch.value)};
 pitch.onpointercancel=()=>{sliding=false;reflectPitch()};
 function setPitch(value){
  sliding=false;
- value=Math.min(30,Math.max(-30,value));
+ value=Math.round(Math.min(30,Math.max(-30,value))*10)/10;
  pitch.value=value;degrees.textContent=angleText(value);
  sendWater({cmd:'aquarium.set',key:'pitch'+mountPanel.value,value});
 }
@@ -733,7 +743,11 @@ function showDebug(data){
    const cm=x=>(x/10).toFixed(1)+' cm';
    info.textContent=p+'台目　液晶中心基準　'+(eye[3]>.95?'推定目線 '+cm(physical):'追従待ち')+
      '　補正 '+cm(offset)+'　仮想目線 '+cm(E)+'　水面が見える上限 '+cm(limit)+'　水面 '+percent.toFixed(1)+'%';
-   centerView.onclick=()=>setEyeOffset(-physical*settings.gain);
+   const shift=-physical*settings.gain;
+   if(shift < -600 || shift > 400)info.textContent+='　中央合わせは補正範囲外（−60〜＋40 cm）';
+   centerView.onclick=()=>{
+     if((shift>=-600&&shift<=400)||confirm('中央合わせは範囲外です。補正の限度まで移動しますか？'))setEyeOffset(shift);
+   };
  }
  cards.forEach((btn,i)=>{
    const k=i+1,m=stats[k],f=faces[k];
@@ -763,6 +777,8 @@ function showDebug(data){
    ' → 切出 '+m.inputW+'×'+m.inputH+' → モデル '+pad(m.inputW)+'×'+pad(m.inputH)+
    (m.cropW?'　'+['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'][m.phase]+' ×'+(1/m.cropW).toFixed(2):'')+
    (box?'　顔幅 約'+Math.round(box[2]*m.inputW/(m.cropW||1))+'px':''):p+'台目　入力待ち';
+ if(box)inputSize.textContent+='　追跡点Y（原画上端から）'+(box[1]*100).toFixed(1)+'%';
+ if(data.multi?.scale!=null)inputSize.textContent+='　距離補助 ×'+data.multi.scale.toFixed(3);
  const tilt=state?.aquarium?.['pitch'+p]||0;
  const top=box?Math.round(100*(box[1]-box[3]/2)):null;
  const bottom=box?Math.round(100*(1-box[1]-box[3]/2)):null;
@@ -875,7 +891,7 @@ field('jSave').onclick=()=>{
    phases:['FIXED','SEARCH','LOCK','TRACK','RECOVERY','GUIDED'],
    batches:'detail.clock[0] anchors local frame/check times per panel. No clock sync if estimatedServerMs is null. Up to 12 frames and 4 checks per poll.'
  };
- const content={format:'aquarium-jitter/1',version:'3.9.0-rc.21',first,last,reason,marks,settings,stats,gaps,schema,rows};
+ const content={format:'aquarium-jitter/1',version:'3.9.0-rc.22',first,last,reason,marks,settings,stats,gaps,schema,rows};
  const url=URL.createObjectURL(new Blob([JSON.stringify(content)],{type:'application/json'}));
  const link=document.createElement('a');
  link.href=url;link.download='aquarium-jitter-'+first+'.json';

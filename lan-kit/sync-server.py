@@ -677,7 +677,7 @@ WATER_OPTIONS = {
     "gain": (1, .5, 1.35),
     "bezel": (-1,) + tuple(range(161)),  # -1 selects the kiosk default
     "height6": (0, 810, 540),
-    "fusion": ("multi", "single"),
+    "fusion": ("multi", "single", "assist"),
     "motion": ("film", "classic", "euro"),
     # Per axis: cutoff Hz, beta/cm, derivative cutoff Hz, dead band mm. Last: render ms.
     "euroTune": ([.8,.03,1,3, .6,.03,1,4, .4,.02,1,10, 40],),
@@ -783,6 +783,8 @@ def _valid_option(key, value):
         return (isinstance(value, list) and len(value) == 13 and
                 all(_is_number(x) and lo <= x <= hi for x, lo, hi in
                     zip(value, [.1,0,.1,0]*3+[10], [4,.5,5,50]*3+[300])))
+    if key in PITCH_KEYS:
+        return _is_number(value) and -30 <= value <= 30 and abs(value*10-round(value*10)) < 1e-7
     if key in TILT_KEYS:
         return _is_number(value) and -15 <= value <= 25
     if key == "eyeOffset":
@@ -1224,7 +1226,7 @@ def marker_fit(box, distance):
     if (abs(h/expected-1) > .09 or not 35 <= fov <= 95 or
             abs(yaw)>25 or abs(pitch)>30):
         return None
-    return [round(fov, 2), round(yaw, 2), int(round(pitch))]
+    return [round(fov, 2), round(yaw, 2), round(pitch, 1)]
 
 
 def marker_point(panel, box):
@@ -1255,6 +1257,12 @@ def calibration_state(now):
         if all(max(c)-min(c)<.006 for c in cols):
             box = [sum(c)/len(c) for c in cols]
             out["fit"] = marker_fit(box, out["distance"]*.001)
+            if out["fit"]:
+                # At lens height, v = -f*tan(pitch), independent of yaw and range.
+                cam = Optics(WATER, out["panel"])
+                pitch = -math.degrees(math.atan(box[1]/cam.f))
+                if abs(pitch) <= 30:
+                    out["axisPitch"] = round(pitch, 1)
     return out
 
 
@@ -1278,7 +1286,13 @@ def calibration_command(data, now):
             fov,yaw,pitch = state["fit"]
             key = "lens%d"%state["panel"]
             new = dict(WATER)
-            new[key] = [fov,yaw,WATER[key][2]]
+            part = data.get("part", "all")
+            if part == "axis" and "axisPitch" in state:
+                pitch = state["axisPitch"]
+            elif part == "all":
+                new[key] = [fov,yaw,WATER[key][2]]
+            else:
+                raise ValueError("invalid calibration scope")
             new["pitch%d"%state["panel"]] = pitch
             _save_selection(CONTENT,new,CAMERA_PREF)
             WATER.update(new)
@@ -1491,6 +1505,9 @@ class Viewpoint(object):
         self.visits = [0.]*6
 
         self.samples = {}
+        self.range_scale = 1.
+        self.anchor = self.anchor_at = None
+        self.range_samples = []
         self.euro = []
         self.euro_at = None
         self.euro_base, self.euro_count = [], 0
@@ -1502,6 +1519,36 @@ class Viewpoint(object):
         self.cut = -1000
         self.accepted = None
         self.jump = None
+
+    def assisted(self, target, now):
+        # Retain the owner's ray. Only independent, consistent wide-baseline
+        # observations can slowly change its range scale, never its bearing.
+        at = self.samples[self.owner][1]
+        if self.anchor != self.owner or self.anchor_at is None or at-self.anchor_at > 550:
+            self.anchor, self.anchor_at = self.owner, at
+            self.range_scale, self.range_samples = 1., []
+        m = self.multi
+        z = .138564/target[2]
+        if (self.owner in m.members and len(m.members) >= 3 and
+                (max(m.members)-min(m.members))*m.spacing >= .85 and
+                abs(m.at-at) <= 140 and now-m.at <= 300 and m.error < .09 and
+                (not self.range_samples or m.at > self.range_samples[-1][0])):
+            ratio = m.measurement[2]/z
+            if .8 <= ratio <= 1.2:
+                self.range_samples.append((m.at, ratio))
+        if at > self.anchor_at:
+            dt = min(.25, (at-self.anchor_at)*.001)
+            self.anchor_at = at
+            self.range_samples = [(t,r) for t,r in self.range_samples[-7:] if at-t < 1100]
+            values = sorted(r for _,r in self.range_samples)
+            goal = 1.
+            if len(values) >= 3 and values[-1]-values[0] < .08:
+                goal = values[len(values)//2]
+            self.range_scale += max(-.035*dt, min(.035*dt, (goal-self.range_scale)*dt/(.85+dt)))
+        k = self.range_scale
+        x = self.owner-.5
+        y = -WATER["lens%d"%self.owner][2]/float(WATER["spacing"])
+        return [x+(target[0]-x)*k, y+(target[1]-y)*k, max(.01386,min(1.,target[2]/k))]
 
     def euro_step(self, at, source):
         # Additional cameras may refine one exposure. Replay that one step
@@ -1603,7 +1650,7 @@ class Viewpoint(object):
                 self.samples[panel] = (token, stamp if stamp is not None and 0 <= now-stamp <= 500 else now)
         elif face:
             self.samples[panel] = (now, now)
-        if WATER["fusion"] == "multi":
+        if WATER["fusion"] in ("multi", "assist"):
             self.multi.observe(now, panel, stamp, box, aspect)
         if face:
             self.seen[panel] = (now, face)
@@ -1627,11 +1674,14 @@ class Viewpoint(object):
         else:
             self.challenger = None
         film = WATER["motion"] in ("film", "euro")
-        multi = self.multi.target(now, self.owner, self.seen)
+        assist = WATER["fusion"] == "assist"
+        multi = None if assist else self.multi.target(now, self.owner, self.seen)
         self.input_source = None
         if self.owner in self.seen or (film and multi and self.seen):
             if self.owner in self.seen:
                 self.last, target = self.seen[self.owner]
+                if assist:
+                    target = self.assisted(target, now)
             if multi:
                 target = multi
                 if film:
@@ -1723,7 +1773,8 @@ class JitterRelay(object):
         source = VIEW.input_source
         self.rows.append(dict(id=self.serial, at=now, panel=panel, seq=seq, capture=stamp,
                               faceCm=eye_cm(face) if face else None, box=box,
-                              owner=VIEW.owner, source=source,
+                              owner=VIEW.owner, source=source, rangeScale=VIEW.range_scale,
+                              assistMembers=multi.members if WATER["fusion"]=="assist" and now-multi.at<=300 else [],
                               members=multi.members if source == "multi" else [],
                               fusionAt=multi.at if source == "multi" else None,
                               errorM=multi.error if source == "multi" else None,
@@ -1795,7 +1846,9 @@ def aquarium_debug(trace=None):
         boxes = dict((str(p), box) for p, box in VIEW.boxes.items() if str(p) in faces)
         multi = VIEW.multi.debug(now) if tracking else None
         if multi:
-            multi["used"] = (bool(faces) and (WATER["motion"] in ("film", "euro") or VIEW.owner in VIEW.seen)
+            if WATER["fusion"] == "assist":
+                multi["scale"] = VIEW.range_scale
+            multi["used"] = (WATER["fusion"] == "multi" and bool(faces) and (WATER["motion"] in ("film", "euro") or VIEW.owner in VIEW.seen)
                              and VIEW.multi.target(now, VIEW.owner, VIEW.seen) is not None)
         return dict(camera=camera, faces=faces, boxes=boxes, stats=stats,
                     traces={str(i): [r for r in rows if 0 <= now-r[0] < 5000]
