@@ -669,6 +669,7 @@ WATER_OPTIONS = {
     "lure": (1, 0),
     "surface": (175, 140, 225),
     "eyeOffset": (0,),
+    "fixedView": ([0, 0, 200],),  # right, up, distance in cm
     "bottom": (135, 115, 160),
     "tank": (2800, 1800, 3800),
     "sound": ("off", "normal", "sensitive"),
@@ -723,8 +724,7 @@ def grid_command(data, now):
         if pattern not in ("grid", "tank"):
             raise ValueError("invalid pattern")
         xyz = [data.get(k) for k in ("x", "height", "distance")]
-        if mode == "fixed" and not all(type(v) is int and lo <= v <= hi for v, lo, hi in
-                                      zip(xyz, (-200, -100, 40), (200, 100, 800))):
+        if mode == "fixed" and not _valid_option("fixedView", xyz):
             raise ValueError("invalid grid position")
         PREVIEW.update(panel=0, until=0)
         GRID.clear()
@@ -775,6 +775,10 @@ def sound_poll(data):
 
 
 def _valid_option(key, value):
+    if key == "fixedView":
+        return (isinstance(value, list) and len(value) == 3 and
+                all(type(v) is int and lo <= v <= hi for v, lo, hi in
+                    zip(value, (-200, -100, 40), (200, 100, 800))))
     if key == "euroTune":
         return (isinstance(value, list) and len(value) == 13 and
                 all(_is_number(x) and lo <= x <= hi for x, lo, hi in
@@ -827,12 +831,16 @@ def _water_command(cmd, data):
         else:
             key, value = data.get("key"), data.get("value")
             keys = {"tiltAll": TILT_KEYS, "pitchAll": PITCH_KEYS, "roiAll": ROI_KEYS}.get(key, (key,)) if isinstance(key, str_types) else (key,)
+            if key == "fixedView" and CONTENT != "aquarium":
+                raise ValueError("turn off tracking first")
             if not _valid_option(keys[0], value):
                 raise ValueError("invalid aquarium option")
             new = dict(WATER)
             for setting in keys:
                 new[setting] = value
         _save_selection(CONTENT, new, CAMERA_PREF)
+        if cmd == "aquarium.set" and key == "fixedView":
+            GRID.clear()
         # Keep simulated time continuous when changing the common playback rate.
         WATER_OFFSET += now * (WATER["speed"] - new["speed"])
         geometry = LENS_KEYS + PITCH_KEYS + ("spacing", "fusion", "scan")

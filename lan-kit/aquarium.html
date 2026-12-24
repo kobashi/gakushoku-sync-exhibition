@@ -1253,7 +1253,8 @@ function drawReef(layer,view,eye,light,flow,screen){
 }
 
 function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
- const eye=observer(head),screen=glassGeometry(panel);
+ const eye=interaction==='0'&&water.fixedView ? fixedEye(water.fixedView) : observer(head);
+ const screen=glassGeometry(panel);
  if(interaction==='1'&&fixed===null&&!overview){
    if(!followEye)followEye=cameraMotion();
    const target=window.logViewActive?[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100]:null;
@@ -1491,7 +1492,9 @@ function drawChart(c,ms){
 // the photograph, with the same off-axis projection as the reef and fish.
 function gridEye(grid,live){
  if(grid.mode==='current')return live;
- const [x,h,z]=grid.xyz;
+ return fixedEye(grid.xyz);
+}
+function fixedEye([x,h,z]){
  return [span*.5+x/(100*glassH),.5-h/(100*glassH),z/(100*glassH),span*.5];
 }
 function gridPoint(x,y,z,eye,screen){

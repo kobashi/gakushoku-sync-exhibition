@@ -483,6 +483,23 @@ class Selection(unittest.TestCase):
         self.select('christmas')
         self.assertFalse(cal)
 
+    def test_fixed_view_persists_independently_of_grid(self):
+        self.select('aquarium')
+        command = self.server['ctl_command']
+        save = dict(cmd='aquarium.set', key='fixedView', value=[0, 15, 290])
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['fixedView'], [0, 0, 200])
+        command(dict(cmd='aquarium.grid', mode='fixed', distance=100, height=10, x=0))
+        for bad in [[0, True, 290], [0, 101, 290], [0, 10], [0, 0, 0]]:
+            with self.assertRaises(ValueError):
+                command(dict(save, value=bad))
+        self.assertIsNone(command(save)['grid'])
+        command(dict(cmd='aquarium.grid', mode='fixed', distance=100, height=-10, x=0))
+        self.start()
+        self.assertEqual(self.server['ctl_snapshot']()['aquarium']['fixedView'], save['value'])
+        self.server['ctl_command'](dict(cmd='aquarium.camera', enabled=True))
+        with self.assertRaises(ValueError):
+            self.server['ctl_command'](save)
+
     def test_grid_temporary_shared_position_and_timeout(self):
         command=self.server['ctl_command']
         fixed=dict(cmd='aquarium.grid',mode='fixed',distance=290,x=0,height=0)
