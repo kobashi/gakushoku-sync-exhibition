@@ -49,3 +49,26 @@ for(const low of [false,true])for(const bezel of [0,105,160]){
   }
   console.log('OK',low?'low':'normal',bezel);
 }
+
+// Each shaft samples the same world point when viewed through a tilted LCD.
+const shafts=html.split('vec3 waterAt(')[1].split('}')[0];
+assert.equal(shafts.match(/texture2D\(/g).length,3);
+const depths=shafts.match(/screen\.z\*vec3\(([^)]+)\)/)[1].split(',').map(Number);
+assert.equal(depths.length,3);
+for(const tilt of [-15,0,8,25]){
+ const angle=tilt*Math.PI/180, screen=[Math.tan(angle),Math.cos(angle)];
+ for(const height of [-.3,.5,1]){
+   let prev=0;
+   for(const fraction of depths){
+     const z=fraction*2.8/.26775, eye=[4,height,2.9/.26775];
+     const [x,y]=projectGlass(5,.32,z,eye,screen);
+     const dy=(y-.5)*screen[1], glZ=-dy*screen[0];
+     const t=(z-glZ)/(eye[2]+glZ);
+     assert(Math.abs(x+(x-eye[0])*t-5)<1e-9);
+     assert(Math.abs(.5+dy+(.5+dy-eye[1])*t-.32)<1e-9);
+     const shift=projectGlass(5,.32,z,[5,height,eye[2]],screen)[0]-x;
+     assert(shift>prev);
+     prev=shift;
+   }
+ }
+}

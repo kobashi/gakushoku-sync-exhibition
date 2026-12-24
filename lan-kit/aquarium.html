@@ -274,16 +274,33 @@ const organs=texture(512,512,c=>{
 const waterShader=`
 uniform sampler2D n;
 uniform vec2 flow;
-vec3 waterAt(vec2 pos,out float sun){
- float y=max(pos.y,0.),x=pos.x*.52+y*.14;
- float k=texture2D(n,vec2(x*.09+flow.x,flow.y)).r;
- float beam=texture2D(n,vec2(x*.31+.008*k,flow.x)).g;
- float fine=texture2D(n,vec2(x*1.37+.008*k,flow.y)).b;
- float lens=1.-abs(beam+fine-1.);
- // Sun patches modulate both the surface and the shafts below it.
- sun=smoothstep(.14,.85,.76*k+.24*beam);
- float l=(.36+.59*sun+.14*beam+.06*fine+.22*sun*pow(lens,9.))*exp(-3.7*y);
- return vec3(.003,.026,.077)+vec3(.014,.38,.51)*l+vec3(.0,.045,.09)*(1.-y);
+uniform vec4 eye,screen;
+uniform float level;
+// Project the same three world depths through each physical panel. One
+// noise lookup per depth, including the refracted view through a bell.
+vec3 waterAt(vec2 glass,vec2 ray,float glassZ,out float sun){
+ vec3 z=screen.z*vec3(.12,.39,.78);
+ vec3 travel=z-glassZ;
+ vec3 y=glass.y+ray.y*travel;
+ vec3 x=glass.x+ray.x*travel;
+ vec3 below=y-level;
+ vec3 u=x+below*vec3(.215,.26,.305);
+ vec3 front=texture2D(n,vec2(u.x*.143+flow.x*.41,flow.y)).rgb;
+ vec3 middle=texture2D(n,vec2(u.y*.078+flow.y*.65,flow.x)).rgb;
+ vec3 far=texture2D(n,vec2(u.z*.033+flow.x,flow.y+.23),.35).rgb;
+ vec3 streak=vec3(front.r,middle.g,far.b);
+ vec3 haze=vec3(front.b,middle.r,far.g);
+ // Feather each slice as the ray leaves the water. A perspective change
+ // cannot pull a column of light through the floor or above the surface.
+ vec3 wet=smoothstep(vec3(0.),vec3(.10),below)*
+          (1.-smoothstep(vec3(.5+screen.w-.12),vec3(.5+screen.w),y));
+ vec3 scatter=smoothstep(vec3(.35),vec3(.98),streak)*(.45+.55*haze);
+ vec3 energy=wet*(.09+.91*scatter)*exp(-max(vec3(0.),below)*3.5-z*.052);
+ sun=clamp(dot(energy,vec3(.40,.38,.30))+.25*far.r,0.,1.);
+ float ambient=exp(-3.6*max(0.,glass.y-level));
+ return vec3(.003,.026,.077)+vec3(.01,.22,.34)*ambient+
+        vec3(.038,.34,.39)*energy.x+vec3(.012,.285,.38)*energy.y+
+        vec3(.008,.204,.34)*energy.z;
 }
 `;
 // One tile shared across all panels. Bake sand relief (R), light folds (G)
@@ -316,7 +333,7 @@ attribute vec3 a;uniform vec2 view;varying vec2 uv;
 void main(){uv=vec2(view.x+a.x*view.y,a.y);gl_Position=vec4(a.x*2.-1.,1.-2.*a.y,0.,1.);}`,`
 varying vec2 uv;
 uniform sampler2D bedMap;
-uniform vec4 eye;uniform vec3 light;uniform float crest,level;uniform vec4 screen;
+uniform vec3 light;uniform float crest;
 ${waterShader}
 void main(){
  // Intersect a ray from the observer through this pixel with the horizontal
@@ -325,9 +342,8 @@ void main(){
  float glassZ=-dy*screen.x;
  vec2 glass=vec2(uv.x,.5+dy);
  vec2 ray=(glass-eye.xy)/max(.08,eye.z+glassZ);
- vec2 back=glass+ray*(screen.z-glassZ);
  float sun;
- vec3 base=waterAt(vec2(back.x*.42,uv.y),sun);
+ vec3 base=waterAt(glass,ray,glassZ,sun);
  if(ray.y<-.0005 && glass.y>level){
    float z=glassZ+(level-glass.y)/ray.y;
    if(z<screen.z){
@@ -446,7 +462,10 @@ void main(){
    col+=organ*glow*(tint*.099+vec3(.086,.027,.021))*(1.-edge);
    alpha=(.19+.15*edge)*(1.-.85*haze);
    float sun;
-   col+=alpha*light*waterAt(lens.xy,sun);
+   float dy=(lens.y-.5)*screen.y,glassZ=-dy*screen.x;
+   vec2 glass=vec2(lens.x,.5+dy);
+   vec2 ray=(glass-eye.xy)/max(.08,eye.z+glassZ);
+   col+=alpha*light*waterAt(glass,ray,glassZ,sun);
  }
  gl_FragColor=vec4(col,alpha);
 }`);
@@ -1368,7 +1387,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    const motion=['pitch',pitch,'phase',phase,'t',mod(t,TAU*5),'glow',glow];
    silk(...args,...motion,'pixels',canvas.height,'drift',drift,'jet',jet,'turn',turn);strands();
    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-   dome(...args,...motion,'light',light,'flow',flow,'detail',far||(low&&!hero)?0:1,'depthFade',focus,'haze',depth);bell();
+   dome(...args,...motion,'eye',eye,'screen',screen,'level',.5-(water.surface||175)*.001/glassH,'light',light,'flow',flow,'detail',far||(low&&!hero)?0:1,'depthFade',focus,'haze',depth);bell();
  }
  while(layer<reefs.length)drawReef(reefs[layer++],view,eye,light,flow,screen);
  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);

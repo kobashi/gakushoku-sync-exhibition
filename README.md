@@ -8,7 +8,7 @@
 
 [設計・運用資料](docs/README.md) ／ [印刷用検証票（A4・3ページ）](docs/validation/field-kit.pdf) ／ [更新と復旧](docs/operation/installation.md)
 
-三角測量の検証対象は feature/aquarium の a43e76f。正式な統合版 v3.8.0 以降に追加した機能を含みます。
+[実機でのログ比較とリリース前確認](docs/validation/release-check.md) に検証条件と残作業をまとめています。3層のゴッドレイは開発版の変更です。
 
 ## 外部ウォッチドッグ
 
