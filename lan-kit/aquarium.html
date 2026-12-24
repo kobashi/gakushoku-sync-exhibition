@@ -14,7 +14,7 @@ pre{position:absolute;top:0;left:1em;background:#00131fca;font:16px monospace}
 const canvas=document.querySelector('canvas'), info=document.querySelector('pre');
 const q=new URLSearchParams(location.search), panel=Number(q.get('panel'))||0;
 const low=q.get('quality')==='low', overview=panel===0, debug=q.get('debug')==='1';
-let renderedAt=0,cameraDebug=false;
+let renderedAt=0,cameraDebug=false,gridCheck=null;
 const initialWater=document.documentElement.dataset.water;
 let water=initialWater?JSON.parse(initialWater):{scene:'blue',speed:1,offset:0,glow:1,density:23,fish:5,snails:3,gain:1,waveAt:0};
 const palettes={blue:[1,1,1],lagoon:[.72,1.42,.89],night:[1.8,.43,.72]};
@@ -120,6 +120,9 @@ if(programme){
         updateMic();
         if(resize6)resize();
       }
+      // Local deadline also restores the aquarium if the LAN drops.
+      gridCheck=state.grid&&!overview?{...state.grid,
+        expires:performance.now()+Math.min(300000,state.grid.started+300000-state.now)}:null;
       cameraDebug=!!state.aquariumDebug;
       window.setInputPreview?.(cameraDebug&&state.previewPanel===panel);
       if(panel&&gl&&cameraDebug)reportMetrics();
@@ -128,7 +131,7 @@ if(programme){
         const failed=!renderedAt || Date.now()-renderedAt>15000;
         const mode=failed?'漂光・描画停止':interaction==='1'?'漂光・視差':'漂光・通常';
         await fetch('/clientlog',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.17',errors:failed?1:0}),
+          body:JSON.stringify({type:'heartbeat',panel,mode,version:'3.9.0-rc.18',errors:failed?1:0}),
           signal:AbortSignal.timeout(2000)});
       }
     }catch{} // Continue the current programme while the server is unreachable.
@@ -1258,6 +1261,11 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    if(cameraDebug||target)window.drawnEye=[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100];
    if(target)window.logViewFrame(target,window.drawnEye);
  }
+ if(gridCheck&&performance.now()<gridCheck.expires){
+   drawGrid(gridCheck,eye,screen);
+   return;
+ }
+ if(gridCache){gridCanvas.style.display='none';gridCache=null}
  // Wrap only periodic arguments before passing time to GLSL.
  const light=palettes[water.scene];
  const elapsed=seconds-water.waveAt/1000;
@@ -1479,13 +1487,90 @@ function drawChart(c,ms){
  ctx.fillStyle='#a6bdcb';ctx.font='28px sans-serif';
  ctx.fillText(c.point?'X '+Math.round(x*1000)+'    Y '+Math.round(y*1000)+'    Z '+Math.round(z*1000)+' mm     ／     ＊ 表示範囲の端':'黒枠 180 mm のマーカーをカメラに向けてください',960,1040);
 }
+// The reference box is outside the LCD. Compare parallel depth lines in
+// the photograph, with the same off-axis projection as the reef and fish.
+function gridEye(grid,live){
+ if(grid.mode==='current')return live;
+ const [x,h,z]=grid.xyz;
+ return [span*.5+x/(100*glassH),.5-h/(100*glassH),z/(100*glassH),span*.5];
+}
+function gridPoint(x,y,z,eye,screen){
+ const [u,v]=projectGlass(span*.5+x/glassH,.5+y/glassH,z/glassH,eye,screen);
+ return [(u-left)*1080,v*1080];
+}
+function gridVanishingPoint(eye,screen){
+ return [(eye[0]-left)*1080,540+(eye[1]-.5)*1080/screen[1]];
+}
+let gridCanvas,gridCache;
+function drawGrid(grid,live,screen){
+ const eye=gridEye(grid,live);
+ const key=[...eye,screen[0],left,canvas.width,canvas.height,grid.mode].join();
+ if(gridCache===key)return;
+ gridCache=key;
+ if(!gridCanvas){
+   gridCanvas=document.createElement('canvas');
+   gridCanvas.style.cssText='position:fixed;inset:0;z-index:12';
+   document.body.append(gridCanvas);
+ }
+ gridCanvas.style.display='block';
+ if(gridCanvas.width!==canvas.width||gridCanvas.height!==canvas.height){
+   gridCanvas.width=canvas.width;gridCanvas.height=canvas.height;
+ }
+ const ctx=gridCanvas.getContext('2d');
+ ctx.setTransform(canvas.width/1920,0,0,canvas.height/1080,0,0);
+ ctx.fillStyle='#051727';ctx.fillRect(0,0,1920,1080);
+ const point=(x,y,z)=>gridPoint(x,y,z,eye,screen),vp=gridVanishingPoint(eye,screen);
+ const line=(a,b)=>{ctx.moveTo(...a);ctx.lineTo(...b)};
+ function ink(color,size,dash=[]){
+   ctx.strokeStyle=color;ctx.lineWidth=size;ctx.setLineDash(dash);ctx.stroke();ctx.beginPath();
+ }
+ const half=1.5,h=.10,far=2.8;
+ ctx.beginPath();
+ // 30 cm bay width. The real 45 cm box is taller than the display.
+ for(let n=-10;n<=10;n++)line(point(.15*n,-h,far),point(.15*n,h,far));
+ for(let n=-2;n<=2;n++)line(point(-half,n*.05,far),point(half,n*.05,far));
+ ink('#305371',2.5);
+ for(const z of [.5,1,1.5,2,2.5,far]){
+   for(const s of [-1,1]){
+     line(point(-half,s*h,z),point(half,s*h,z));
+     line(point(s*half,-h,z),point(s*half,h,z));
+   }
+ }
+ ink('#547d9d',3);
+ // Inside a 35 cm box projecting 16 cm forward, the back is 19 cm behind the LCD.
+ for(const sign of [-1,1]){
+   line(point(-half,sign*h,.19),point(half,sign*h,.19));
+   line(point(sign*half,-h,.19),point(sign*half,h,.19));
+ }
+ ink('#ff9772',5);
+ const rays=[];
+ for(const s of [-1,1]){
+   for(let n=-5;n<=5;n++)rays.push([n*.30,s*h]);
+   for(const y of [-.05,0,.05])rays.push([s*half,y]);
+ }
+ for(const [x,y] of rays)line(point(x,y,far),vp);
+ ink('#377e98',2.5,[12,14]);
+ for(const [x,y] of rays)line(point(x,y,.05),point(x,y,far));
+ ink('#70ebff',5);
+ line([0,vp[1]],[1920,vp[1]]);
+ ink('#ffdc65',4,[29,16]);
+ const [vx,vy]=vp;
+ line([vx-26,vy],[vx+26,vy]);line([vx,vy-26],[vx,vy+26]);
+ ink('#76ffac',7);
+ ctx.fillStyle='#d7e9f8';ctx.font='bold 29px monospace';
+ ctx.fillText('P'+panel+'   '+(grid.mode==='fixed'?'FIXED':'LIVE')+
+    '   '+(eye[2]*glassH).toFixed(2)+' m   '+(water['tilt'+panel]||0)+'°',32,49);
+}
 function loop(ms){
  if(bench&&benchStart===null)benchStart=ms;
  const time=bench?155+(ms-benchStart)/1000:fixed??(Date.now()+offset)/1000;
  const frame=Math.floor((interaction==='demo'?ms/1000:time)*(low?24:30));
  if(frame!==last){
    const chart=window.markerChart;
-   if(chart&&ms-chart.received<1500)drawChart(chart,ms);
+   if(chart&&ms-chart.received<1500){
+     if(gridCache){gridCanvas.style.display='none';gridCache=null}
+     drawChart(chart,ms);
+   }
    else{
      if(chartCanvas)chartCanvas.style.display='none';
      draw(time);

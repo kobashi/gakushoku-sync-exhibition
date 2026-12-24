@@ -700,6 +700,33 @@ ROI_KEYS = tuple("roi%d" % n for n in range(1, 7))
 # [top %, bottom %, processing width]. Keep full height for existing setups.
 WATER_OPTIONS.update(dict.fromkeys(ROI_KEYS, ([0, 100, 384],)))
 PREVIEW = {"panel": 0, "until": 0}
+# Temporary projection check. Never restore a test pattern on scheduled startup.
+GRID = {}
+
+
+def grid_state(now):
+    if not GRID or not 0 <= now-GRID["started"] < 300000:
+        GRID.clear()
+        return None
+    return dict(GRID)
+
+
+def grid_command(data, now):
+    with CTL_LOCK, VIEW_LOCK:
+        mode = data.get("mode")
+        if mode == "off":
+            GRID.clear()
+            return
+        if CONTENT == "christmas" or mode not in ("fixed", "current") or calibration_state(now):
+            raise ValueError("grid unavailable")
+        xyz = [data.get(k) for k in ("x", "height", "distance")]
+        if mode == "fixed" and not all(type(v) is int and lo <= v <= hi for v, lo, hi in
+                                      zip(xyz, (-200, -100, 40), (200, 100, 800))):
+            raise ValueError("invalid grid position")
+        PREVIEW.update(panel=0, until=0)
+        GRID.clear()
+        GRID.update(started=now, mode=mode, xyz=xyz if mode == "fixed" else None)
+
 
 
 def _water_defaults():
@@ -882,6 +909,7 @@ def _select_content(name, switch=False, camera_only=False):
             ALARM.update(alarmAt=0, runs=0)
             WAVE_AT = 0
         if name != CONTENT:
+            GRID.clear()
             PREVIEW.update(panel=0, until=0)
             with VIEW_LOCK:
                 VIEW.__init__()
@@ -901,6 +929,7 @@ def ctl_snapshot():
     now = int(time.time() * 1000)
     with CTL_LOCK:
         content = CONTENT
+        grid = grid_state(now)
         preview = PREVIEW["panel"] if now < min(PREVIEW["until"], DEBUG_UNTIL) else 0
         watchdog_epoch = WATCHDOG_EPOCH
         camera = CAMERA_PREF
@@ -925,7 +954,7 @@ def ctl_snapshot():
         clients = dict((str(p), dict(CLIENTS[p])) for p in CLIENTS)
         watchdogs = dict((p, dict(v)) for p, v in WATCHDOGS.items())
         client_logs = [dict(r) for r in CLIENT_LOGS[:CLIENT_LOGS_SEND]]
-    return {"now": now, "calibration": calibration, "previewPanel": preview, "aquariumDebug": now < DEBUG_UNTIL, "content": content, "exhibit": exhibit, "inter": inter,
+    return {"now": now, "grid": grid, "calibration": calibration, "previewPanel": preview, "aquariumDebug": now < DEBUG_UNTIL, "content": content, "exhibit": exhibit, "inter": inter,
             "camera": camera, "aquarium": aquarium, "messages": msgs, "dice": dice, "sequencer": sequencer,
             "watchdogEpoch": watchdog_epoch, "watchdogs": watchdogs,
             "clients": clients, "clientLogs": client_logs}
@@ -938,6 +967,8 @@ def ctl_command(data):
     now = int(time.time() * 1000)
     if cmd == "exhibition.select":
         _select_content(data.get("content"), switch=True)
+    elif cmd == "aquarium.grid":
+        grid_command(data, now)
     elif cmd == "aquarium.calibrate":
         calibration_command(data, now)
     elif cmd == "aquarium.preview":
@@ -945,7 +976,7 @@ def ctl_command(data):
         with CTL_LOCK:
             if type(panel) is not int or not 0 <= panel <= 6:
                 raise ValueError("bad preview panel")
-            if panel and (CONTENT != "aquarium-camera" or now >= DEBUG_UNTIL):
+            if panel and (CONTENT != "aquarium-camera" or now >= DEBUG_UNTIL or grid_state(now)):
                 raise ValueError("open camera diagnostics first")
             PREVIEW.update(panel=panel, until=now+60000 if panel else 0)
     elif cmd == "aquarium.camera":
@@ -1226,6 +1257,7 @@ def calibration_command(data, now):
             i, mm = data.get("panel"), data.get("distance")
             if type(i) is not int or not 1<=i<=6 or type(mm) is not int or not 900<=mm<=2500:
                 raise ValueError("bad reference")
+            GRID.clear()
             CAL.update(id=now,panel=i,distance=mm,samples=[],saved=False)
             PREVIEW.update(panel=0,until=0)
         elif data.get("action") == "apply":

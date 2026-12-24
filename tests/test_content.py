@@ -483,6 +483,42 @@ class Selection(unittest.TestCase):
         self.select('christmas')
         self.assertFalse(cal)
 
+    def test_grid_temporary_shared_position_and_timeout(self):
+        command=self.server['ctl_command']
+        fixed=dict(cmd='aquarium.grid',mode='fixed',distance=290,x=0,height=0)
+        with self.assertRaises(ValueError):
+            command(fixed)
+        self.select('aquarium')
+        before=(self.kit/'content.json').read_bytes()
+        with patch('time.time',return_value=1000):
+            self.assertEqual(command(fixed)['grid']['xyz'], [0,0,290])
+            self.assertEqual((self.kit/'content.json').read_bytes(),before)
+            for bad in [dict(height=True),dict(distance=0),dict(x=-201),dict(mode='bad')]:
+                with self.assertRaises(ValueError):
+                    command(dict(fixed,**bad))
+            self.assertEqual(self.server['ctl_snapshot']()['grid']['xyz'],[0,0,290])
+        with patch('time.time',return_value=1300):
+            self.assertIsNone(self.server['ctl_snapshot']()['grid'])
+        command(fixed)
+        self.start()
+        self.assertIsNone(self.server['ctl_snapshot']()['grid'])
+
+    def test_grid_live_and_calibration_exclusion(self):
+        self.select('aquarium-camera')
+        command=self.server['ctl_command']
+        live=dict(cmd='aquarium.grid',mode='current')
+        self.assertEqual(command(live)['grid']['mode'],'current')
+        self.assertIsNone(command(dict(live,mode='off'))['grid'])
+        command(live)
+        marker=dict(cmd='aquarium.calibrate',action='start',panel=1,distance=1500)
+        self.assertIsNone(command(marker)['grid'])
+        with self.assertRaises(ValueError):
+            command(live)
+        command(dict(marker,action='stop'))
+        command(live)
+        self.select('christmas')
+        self.assertIsNone(self.server['ctl_snapshot']()['grid'])
+
     def test_jitter_log_opt_in_six_panels_and_expiry(self):
         self.select('aquarium-camera')
         def send(path, data, code=200):

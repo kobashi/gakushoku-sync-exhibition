@@ -2,6 +2,14 @@
 
 本番の切り替えは [LANキットの更新手順](README.md) を参照。以下の直接URLは単独試写用。WebGL 1 が有効な Chrome が必要。通常版はカメラを使わない。単独試写ではリモコン・ハートビート・展示切替を使用しない。
 
+## パース検証　6面格子（rc.18）
+
+rc.17からは台1の同期サーバを停止し、sync-server.py、aquarium.html、aquarium-control.html、selector.html、aquarium-debug.html、aquarium-debug.pdf を更新して同期サーバを起動する。6台とリモコンを再読み込み。番犬の再設置は不要。
+
+「パース検証　6面格子」から「固定視点で表示」または「展示の視点で表示」を選択。各台の液晶角度とベゼルを反映し、箱を動かさずに写真上で奥行き線の消失点を比べる。操作説明書7ページ参照。固定の初期位置は正面290 cm・左右と高さ0 cm。視差ありで固定を選んでもカメラは停止しない。マーカー校正と入力プレビューは同時使用しない。格子中は水槽描画を休止するため、描画負荷の比較には水槽に戻してからログを取る。
+
+POST /control の aquarium.grid は mode が fixed（x、height、distance をcmで指定）、current、off のいずれか。GET /state の grid に一時的な検証条件を返す。旧表示端末は新しい項目を無視する。5分経過時、展示・視差切替時、同期サーバ再起動時に解除。設定ファイル、起動スケジュール、クリスマスには変更なし。
+
 ## ジッター解析ログ（rc.17）
 
 rc.16からも台1の同期サーバを停止して更新し、再起動する。配信先のJSONを残す。更新対象は sync-server.py、aquarium.html、head/view.js、aquarium-control.html、aquarium-debug.html と PDF、selector.html。6台の展示とリモコンを再読み込みする。番犬の再設置は不要。
