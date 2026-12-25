@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const html=require('node:fs').readFileSync(__dirname+'/../lan-kit/aquarium.html','utf8');
 const source=html.slice(html.indexOf('function buildReef('),html.indexOf('const reefs='));
 const build=new Function('gl','step','span','low',
-  'const TAU=Math.PI*2,sin=Math.sin,cos=Math.cos;'+source+';return {buildReef,reefVisible};');
+  'const TAU=Math.PI*2,sin=Math.sin,cos=Math.cos;'+source+';return {buildReef,reefVisible,reefRegion};');
 const projection=html.slice(html.indexOf('const glassH='),html.indexOf('// Three depth bands'));
 const {projectGlass}=new Function(projection+';return {projectGlass};')();
 const w=1920/1080;
@@ -27,20 +27,22 @@ for(const low of [false,true])for(const bezel of [0,105,160]){
   const step=w+2*bezel/1080,span=5*step+w;
   let vertices;
   const gl={createBuffer(){},bindBuffer(){},bufferData(_,v){vertices=v}};
-  const {buildReef,reefVisible}=build(gl,step,span,low);
+  const {buildReef,reefVisible,reefRegion}=build(gl,step,span,low);
   for(let layer=0;layer<3;layer++){
-    const {batches,count}=buildReef(layer);
+    const {batches,count,bounds}=buildReef(layer);
     assert.equal(count,vertices.length/6);
     assert(vertices.every(Number.isFinite));
     for(const [x,y,z,tilt] of [[span/2,.5,7.47,0],[-1,-.6,3,25],[span+2,1,6,-15]]){
       const eye=[x,y,z,span/2],screen=[Math.tan(tilt*Math.PI/180),Math.cos(tilt*Math.PI/180),14.2,.6];
       const views=Array.from({length:6},(_,i)=>[i*step,w]);
+      const [bottom,top]=reefRegion(bounds,eye,screen,3/675);
       for(const b of batches){
         let lo=Infinity,hi=-Infinity;
         for(let j=b.start*6;j<(b.start+b.count)*6;j+=6){
           const d=screen[2]*Math.min(1,Math.max(0,vertices[j+2])),ref=1+d*.133875;
-          const px=projectGlass(eye[3]+(vertices[j]-eye[3])*ref,
-            vertices[j+1]+screen[3]-.5042,d,eye,screen)[0];
+          const [px,py]=projectGlass(eye[3]+(vertices[j]-eye[3])*ref,
+            vertices[j+1]+screen[3]-.5042,d,eye,screen);
+          if(py>=0&&py<=1)assert(1-py>=bottom-1e-7&&1-py<=top+1e-7);
           lo=Math.min(lo,px);hi=Math.max(hi,px);
         }
         for(const v of views)if(hi>=v[0]&&lo<=v[0]+w)assert(reefVisible(b,v,eye,screen));

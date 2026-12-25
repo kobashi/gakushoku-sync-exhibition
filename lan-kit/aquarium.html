@@ -353,11 +353,13 @@ void main(){
      vec2 p=vec2((sx-eye.w)*.163,.39+z*.069);
      // Broad swells and capillary waves travel in different directions.
      // Suppress subpixel ripples near the back wall before computing normals.
-     float farMix=smoothstep(.23,1.,z/screen.z);
-     vec2 swell=texture2D(n,p*vec2(.025,.038)+flow*.24).rg-.5;
+     float dist=clamp(z/screen.z,0.,1.);
+     float farMix=smoothstep(.15,1.,dist);
+     float soft=farMix*min(1.25,screen.z*.095625);
+     vec2 swell=texture2D(n,p*vec2(.025,.038)+flow*.24,.68*soft).rg-.5;
      vec2 q=p+vec2(.042,.057)*swell;
-     vec2 facet=texture2D(n,q*vec2(.105,.215)+vec2(0.,.06)-flow*.31,.35+farMix).gb-.5;
-     vec2 ripple=texture2D(n,q*vec2(.28,.49)+facet*.018+flow.yx*.52,.65+farMix).rg-.5;
+     vec2 facet=texture2D(n,q*vec2(.105,.215)+vec2(0.,.06)-flow*.31,.35+farMix+1.18*soft).gb-.5;
+     vec2 ripple=texture2D(n,q*vec2(.28,.49)+facet*.018+flow.yx*.52,.65+farMix+1.5*soft).rg-.5;
      vec2 slope=.46*swell+.75*facet+.28*(1.-farMix)*ripple;
      vec3 normal=normalize(vec3(slope.x,-1.,slope.y));
      vec3 incident=normalize(vec3(ray,1.));
@@ -369,15 +371,16 @@ void main(){
      // Schlick approximation from the water side. At total internal
      // reflection airCos is zero and only reflected light remains.
      float fresnel=.0204+.9796*pow(1.-airCos,5.);
-     float sheen=1.-smoothstep(.02,.37,abs(reflected.y-.12));
+     float sheen=1.-smoothstep(.02,.37+.09*soft,abs(reflected.y-.12));
      float glint=sheen*sheen*sheen;
-     float streak=1.-smoothstep(.015,.14,abs(reflected.y-.065+.12*swell.x));
+     float streak=1.-smoothstep(.015,.14+.09*soft,abs(reflected.y-.065+.12*swell.x));
      vec3 deep=vec3(.008,.112,.19)+base*.37;
      vec3 silver=vec3(.085,.44,.55)+vec3(.39,.53,.54)*glint;
      silver+=vec3(.42,.47,.44)*streak*(.42+.58*sun);
      vec3 reflection=mix(deep,silver,clamp(sheen*(.53+.72*sun),0.,1.));
      vec3 sky=vec3(.56,.88,.97)*(.65+.48*sun);
-     float veil=1.-.36*smoothstep(.38,1.,z/screen.z);
+     // Roll the highlights into the water instead of cutting off at the back wall.
+     float veil=(1.-.64*farMix)*(1.-smoothstep(.74,1.,dist));
      base=mix(base,mix(sky,reflection,fresnel),.95*veil);
    }
  }else if(ray.y>.0005){
@@ -386,18 +389,19 @@ void main(){
      vec2 uvFloor=vec2(glass.x+ray.x*(z-glassZ),z);
      // Keep the ripples anchored to the floor. Only light drifts.
      vec2 sandUV=uvFloor*vec2(.62,.31);
-     vec3 sand=texture2D(bedMap,sandUV).rgb;
      float dist=clamp(z/screen.z,0.,1.);
+     float soft=1.65*smoothstep(.12,1.,dist);
+     vec3 sand=texture2D(bedMap,sandUV,soft).rgb;
      vec2 shift=flow*2.1+vec2(.048,-.035)*(sand.b-.5);
-     vec2 cell=texture2D(bedMap,uvFloor*vec2(.97,.28)+shift,-.65).gb;
-     float focus=texture2D(bedMap,uvFloor.yx*vec2(.22,-.83)-shift.yx+.06*cell.y,-.55).g;
+     vec2 cell=texture2D(bedMap,uvFloor*vec2(.97,.28)+shift,soft-.65).gb;
+     float focus=texture2D(bedMap,uvFloor.yx*vec2(.22,-.83)-shift.yx+.06*cell.y,soft-.55).g;
      float caustic=(.62*cell.x+.55*focus)*(.36+.64*sun);
      float relief=(sand.r-.5)*(.99-.64*dist);
      vec3 sandColor=vec3(.203,.33,.31)*(.83+relief+.21*sun);
      sandColor+=vec3(.25,.41,.37)*caustic;
      vec3 trans=vec3(1.)-dist*vec3(.91,.75,.59);
      vec3 seabed=mix(vec3(.012,.122,.189)+.25*base,sandColor,trans);
-     base=mix(seabed,base,.85*smoothstep(.66,1.,dist));
+     base=mix(seabed,base,smoothstep(.66,1.,dist));
    }
  }
  float beam=max(0.,1.-abs(uv.x-crest+.22*uv.y)*.87);
@@ -1372,7 +1376,12 @@ function buildReef(layer){
    batches.push({lo,hi,minY,maxY,near:Math.max(0,near),far:Math.min(1,far),start:k/6,count:(end-k)/6});
  }
  gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
- return {depth,buffer,batches,count:verts.length/6};
+ const bounds={minY:Infinity,maxY:-Infinity,near:1,far:0};
+ for(const b of batches){
+   bounds.minY=Math.min(bounds.minY,b.minY);bounds.maxY=Math.max(bounds.maxY,b.maxY);
+   bounds.near=Math.min(bounds.near,b.near);bounds.far=Math.max(bounds.far,b.far);
+ }
+ return {depth,buffer,batches,bounds,count:verts.length/6};
 }
 // A point in a box projects inside the extrema of its eight corners.
 function reefVisible(b,view,eye,screen){
@@ -1388,8 +1397,92 @@ function reefVisible(b,view,eye,screen){
  }
  return hi>=view[0]-.002&&lo<=view[0]+view[1]+.002;
 }
+function reefRegion(bounds,eye,screen,pad){
+ let low=1,high=0;
+ const num=eye[2]-(eye[1]-.5)*screen[0];
+ for(let j=0;j<4;j++){
+   const d=screen[2]*(j&1?bounds.near:bounds.far);
+   const y=(j&2?bounds.minY:bounds.maxY)+screen[3]-.5042-.5;
+   const k=num/Math.max(.08,num+d+y*screen[0]);
+   const v=.5-(eye[1]-.5+(.5+y-eye[1])*k)/screen[1];
+   low=Math.min(low,v);high=Math.max(high,v);
+ }
+ return [Math.max(0,low-pad),Math.min(1,high+pad)];
+}
 const reefs=[0,1,2].map(buildReef);
+// Reuse one transparent colour/depth target for the two distant reef bands.
+// A two-texel gutter on both sides samples the neighbouring world at a seam.
+const reefBlend=program(`
+attribute vec3 a;
+uniform vec2 region;
+uniform float inset;
+varying vec2 uv;
+void main(){
+ vec2 p=vec2(a.x,mix(region.x,region.y,a.y));
+ uv=vec2(mix(inset,1.-inset,p.x),p.y);
+ gl_Position=vec4(2.*p-1.,0.,1.);
+}`,`
+uniform sampler2D tex;
+uniform vec2 delta;
+varying vec2 uv;
+void main(){
+ vec2 d=vec2(delta.x,-delta.y);
+ gl_FragColor=.25*(texture2D(tex,uv+delta)+texture2D(tex,uv-delta)
+                  +texture2D(tex,uv+d)+texture2D(tex,uv-d));
+}`);
+const softReef={fb:gl.createFramebuffer(),color:gl.createTexture(),depth:gl.createRenderbuffer()};
+function reefTarget(){
+ if(!canvas.width||!canvas.height)return null;
+ const target=softReef;
+ const h=Math.min(675,Math.round(canvas.height*.75));
+ const w=Math.round(canvas.width*h/canvas.height)+4;
+ if(target.w===w&&target.h===h)return target.ready?target:null;
+ target.w=w;target.h=h;
+ if(!target.fb||!target.color||!target.depth||!h)return null;
+ gl.bindTexture(gl.TEXTURE_2D,target.color);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+ gl.bindTexture(gl.TEXTURE_2D,null);
+ gl.bindRenderbuffer(gl.RENDERBUFFER,target.depth);
+ gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,w,h);
+ gl.bindRenderbuffer(gl.RENDERBUFFER,null);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,target.fb);
+ gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,target.color,0);
+ gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,target.depth);
+ target.ready=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+ return target.ready?target:null;
+}
 function drawReef(layer,view,eye,light,flow,screen){
+ const target=layer.depth>.2?reefTarget():null;
+ if(!target){
+   gl.clear(gl.DEPTH_BUFFER_BIT);
+   drawReefMesh(layer,view,eye,light,flow,screen);
+   gl.clear(gl.DEPTH_BUFFER_BIT);
+   return;
+ }
+ const {w,h}=target;
+ // Only blend the vertical span covered by this layer, plus filter support.
+ const region=reefRegion(layer.bounds,eye,screen,3/h);
+ if(region[1]<=region[0])return;
+ const pad=view[1]*2/(w-4);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,target.fb);
+ gl.viewport(0,0,w,h);
+ gl.clearColor(0,0,0,0);
+ gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ drawReefMesh(layer,[view[0]-pad,view[1]+2*pad],eye,light,flow,screen);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+ gl.viewport(0,0,canvas.width,canvas.height);
+ const radius=(.24+.73*layer.depth*screen[2]*glassH/2.8)*h/675;
+ gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+ gl.bindTexture(gl.TEXTURE_2D,target.color);
+ reefBlend('region',region,'inset',2/w,'delta',[radius/w,radius/h]);quad();
+ gl.bindTexture(gl.TEXTURE_2D,null);
+}
+function drawReefMesh(layer,view,eye,light,flow,screen){
  gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);
  reefShader('screen',screen,'view',view,'eye',eye,'light',light,'flow',flow);
  gl.bindBuffer(gl.ARRAY_BUFFER,layer.buffer);
@@ -1406,7 +1499,6 @@ function drawReef(layer,view,eye,light,flow,screen){
    }
  }
  if(count)gl.drawArrays(gl.TRIANGLES,first,count);
- gl.clear(gl.DEPTH_BUFFER_BIT);
  gl.disableVertexAttribArray(1);gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);
 }
 
