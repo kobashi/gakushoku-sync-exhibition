@@ -1,7 +1,7 @@
 // Evaluate the actual wall-space paths at multiple client frame rates.
 const assert=require('node:assert/strict');
 const html=require('node:fs').readFileSync(__dirname+'/../lan-kit/aquarium.html','utf8');
-const block=html.slice(html.indexOf('const routes='),html.indexOf('function inhabitants'));
+const block=html.slice(html.indexOf('const routes='),html.indexOf('// Three depth bands'));
 const make=new Function('water','span',`
 const TAU=Math.PI*2,sin=Math.sin,cos=Math.cos,mod=(x,d)=>x-d*Math.floor(x/d);
 ${block}
@@ -95,7 +95,7 @@ for(const n of [0,1,2,3,4,5]){
  for(let k=0;k<300;k++){
   const points=Array(12).fill(0);
   points[n]=.5-.5*Math.cos(k*.025);
-  const f=school(1.79e9+k*.08*speed,Infinity,points);
+  const f=school(1.79e9+k*.08*speed,Infinity,points,eye);
   for(const p of f){
     project(p,eye,[0,1,2.8/.26775,.504]);
     if(!last||Math.abs(p.x-target)>.89)continue;

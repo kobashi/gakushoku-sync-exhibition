@@ -810,27 +810,60 @@ function warningGlow(age,i){
  const rise=Math.min(1,a/.22),fade=Math.min(1,(8-a)/6.5);
  return rise*rise*(3-2*rise)*fade*fade*(3-2*fade)*(2.7+.44*Math.cos(4.4*a+i*.23));
 }
-// Six waypoint centres per school, in continuous wall coordinates. The
-// approach is shaped in depth only; progress on X never depends on a face.
-function visit(g,n,visits,burst){
- const k=g*2.399+n*1.73;
- const rest=.56+.24*cos(k);
- const front=.09+.035*sin(k*1.37);
- const weight=visits?.[n]||0,rate=visits?.[n+6]||0;
- const change=front-rest;
- return {y:.52+.118*sin(k),z:rest+change*weight*(1-burst.fan),
-         rate:change*(rate*(1-burst.fan)-weight*burst.slope)};
+// All dimensions use one physical LCD height. Build rays once per frame,
+// from the same eye used for rendering, through the destination pane's tilt.
+function swimmingSpace(eye,visits){
+ const pitch=(span-16/9)/5;
+ const top=.5-(water.surface||175)*.001/glassH;
+ const depth=(water.tank||2800)*.001/glassH,bottom=.5+(water.bottom||135)*.001/glassH;
+ const panes=[];
+ for(let n=0;n<6;n++){
+   const a=(water['tilt'+(n+1)]||0)*Math.PI/180;
+   panes.push({x:8/9+n*pitch,c:cos(a),s:sin(a),weight:visits?.[n]||0,rate:visits?.[n+6]||0});
+ }
+ return {panes,pitch,top,bottom,depth,eye,cache:[]};
 }
-function routeAt(x,g,visits,burst){
- const w=16/9,pitch=(span-w)/5;
- const offset=.14*sin(g*2.73);
- const u=(x-w/2-offset)/pitch;
- const n=Math.max(0,Math.min(4,Math.floor(u)));
- const a=visit(g,n,visits,burst),b=visit(g,n+1,visits,burst);
- // Ease into successive points. The outer points extend beyond the frame.
- const f=Math.max(0,Math.min(1,u-n)),mix=f*f*(3-2*f),s=6*f*(1-f)/pitch;
- return {y:a.y+(b.y-a.y)*mix,z:a.z+(b.z-a.z)*mix,
-         dy:(b.y-a.y)*s,dz:(b.z-a.z)*s,rate:a.rate+(b.rate-a.rate)*mix};
+function visit(g,n,space,burst,tropical){
+ // Members of a calm school use identical nodes. Alarm timing is individual.
+ const key=2*(g*6+n)+Number(tropical);
+ if(!burst.fan&&space.cache[key])return space.cache[key];
+ const pane=space.panes[n],k=g*2.399+n*1.73;
+ const rest=.56+.24*cos(k),front=.09+.035*sin(k*1.37);
+ const weight=pane.weight*(1-burst.fan);
+ const rate=pane.rate*(1-burst.fan)-pane.weight*burst.slope;
+ const x=pane.x+.14*sin(g*2.73);
+ const y=space.top+(space.bottom-space.top)*(.56+.10*sin(k));
+ let dx=0,dy=0;
+ if(space.eye&&(weight||rate)){
+   const eye=space.eye;
+   const d=space.depth*fishDepth(front,tropical);
+   const v=.085*sin(k),glassY=.5+v*pane.c,glassZ=-v*pane.s;
+   const travel=(d-glassZ)/Math.max(.08,eye[2]+glassZ);
+   const aimX=x+(x-eye[0])*travel,aimY=glassY+(glassY-eye[1])*travel;
+   // Keep nodes ordered even at extreme viewing angles. Leave room for
+   // the neighbouring school's lanes and for turns at the side walls.
+   const limit=.39*space.pitch;
+   dx=Math.max(pane.x-limit,Math.min(pane.x+limit,aimX))-x;
+   dy=Math.max(space.top+.21,Math.min(space.bottom-.21,aimY))-y;
+ }
+ const node={x:x+dx*weight,y:y+dy*weight,z:rest+(front-rest)*weight,
+             vx:dx*rate,rate:(front-rest)*rate};
+ if(!burst.fan)space.cache[key]=node;
+ return node;
+}
+function routeAt(x,g,space,burst,tropical){
+ const point=n=>visit(g,n,space,burst,tropical);
+ // Each shifted node stays within its own pane. At most one neighbouring
+ // interval needs checking; progress along the original path is untouched.
+ let n=Math.max(0,Math.min(4,Math.floor((x-8/9)/space.pitch)));
+ let a=point(n),b=point(n+1);
+ if(x<a.x&&n>0){b=a;a=point(n-1)}
+ else if(x>b.x&&n<4){a=b;b=point(n+2)}
+ const length=b.x-a.x,f=Math.max(0,Math.min(1,(x-a.x)/length));
+ const mix=f*f*(3-2*f),s=6*f*(1-f)/length;
+ const dz=(b.z-a.z)*s;
+ return {y:a.y+(b.y-a.y)*mix,z:a.z+(b.z-a.z)*mix,dy:(b.y-a.y)*s,dz,
+         rate:a.rate+(b.rate-a.rate)*mix-dz*(a.vx+(b.vx-a.vx)*f)};
 }
 // Paired schools share a winding route. A smooth gap closes to a plateau
 // (several seconds travelling together), then opens on separate depth lanes.
@@ -848,9 +881,9 @@ function shoalTrack(pair,side,t){
  const x=t*cruise+1.29*sin(arc)+.24*sin(.45*arc+pair)
          +side*.082+gap*split;
  const velocity=cruise+arcRate*(1.29*cos(arc)+.108*cos(.45*arc+pair))+gap*splitRate;
- return {x,split,velocity};
+ return {x,split,splitRate,velocity};
 }
-function fishPose(i,t,age=Infinity,visits){
+function fishPose(i,t,age,space){
  const burst=escapePose(i,age,water.runs||0);
  const g=routes[i],slot=slots[i],pair=Math.floor(g/2),side=g%2?-1:1;
  const heading=pair%2?-1:1,pace=water.speed||1;
@@ -871,31 +904,36 @@ function fishPose(i,t,age=Infinity,visits){
  const loose=.5+.5*sin(t*(.118+.009*(g%5))+g*2.4);
  const effort=Math.max(burst.effort,Math.min(1,Math.abs(vx)*1.65+.31*(.5-.5*cos(u))**3));
  const phase=mod(8.6*t+i+burst.beat-1.34*sin(u)-2.5*lag,TAU);
- const path=routeAt(x,g,visits,burst);
+ const worldX=swimX(x);
+ const path=routeAt(worldX,g,space,burst,i>=50);
  if(now.split<1){
-   const partner=routeAt(x,g^1,visits,burst);
-   const join=.5*(1-now.split);
+   const partner=routeAt(worldX,g^1,space,burst,i>=50);
+   const join=.5*(1-now.split),change=-.5*now.splitRate*(1-lagRate)*pace*(partner.z-path.z);
    for(const key of ['y','z','dy','dz','rate'])path[key]+=join*(partner[key]-path[key]);
+   path.rate+=change;
  }
  const lift=side*(lane||.39),away=slot===0?-1:slot===1?.6:1;
  const drift=t*.23+i*2.7;
  const depth=path.z+.048*sin(drift)+lane*(.025+.04*loose)+side*.023;
  // Ease through a head-on pose at each reversal, including alarm turns.
  const turn=1/(1+(speed/.065)**2);
- const dz=path.dz*speed+path.rate+.01104*cos(drift)*pace+.32*away*burst.slope;
+ const worldSpeed=speed*(1+2.55*Math.max(0,Math.abs(x-span*.5)-span*.5+.9)**2);
+ const laneRate=.02*lane*(.118+.009*(g%5))*cos(t*(.118+.009*(g%5))+g*2.4);
+ const dz=path.dz*worldSpeed+path.rate+(.01104*cos(drift)+laneRate)*pace+.32*away*burst.slope;
  // Convert route depth per second to the same units as sideways travel.
- const reach=(i>=50?.9:1.65)*(water.tank||2800)/2800;
- const bend=((1-turn)*dz+turn*side*.061)*reach/(.476*9/16);
- const yaw=-bend/Math.hypot(speed,bend);
+ const reach=space.depth*(fishDepth(1,i>=50)-fishDepth(0,i>=50));
+ const bend=((1-turn)*dz+turn*side*.061)*reach;
+ const yaw=-bend/Math.max(1e-8,Math.hypot(worldSpeed,bend));
  const y=path.y+.012*sin(u)+.024*sin(t*.54+i)+side*lane*(.055+.075*loose);
  const angle=Math.atan(path.dy*dir)+.068*cos(u)+.075*cos(t*.54+i);
  return {i,x,y,dir,phase,angle,effort,depth,yaw,lift,away,burst,
          dy:0,dz:0,turn:0};
 }
-function school(t,age,visits){
+function school(t,age=Infinity,visits,eye){
+ const space=swimmingSpace(eye,visits);
  const fish=[];
- for(let i=0;i<water.fish;i++)fish.push(fishPose(i,t,age,visits));
- for(let i=0;i<(water.tropical||0);i++)fish.push(fishPose(50+i,t,age,visits));
+ for(let i=0;i<water.fish;i++)fish.push(fishPose(i,t,age,space));
+ for(let i=0;i<(water.tropical||0);i++)fish.push(fishPose(50+i,t,age,space));
  // Broad phase: after sorting, only inspect neighbours inside the X radius.
  fish.sort((a,b)=>a.x-b.x);
  // Evaluate against unmodified positions so iteration order cannot steer a fish.
@@ -921,15 +959,17 @@ function school(t,age,visits){
    p.depth=z+burst.fan*.45*((away>0?1:0)-z)*Math.abs(away);
    p.r=(.113+.012*(i%5))*(i>=50?.83:.86);
    p.y+=.074*Math.tanh(p.dy/.074)+.182*lift*burst.fan;
+   const clearance=p.r*.55;
+   p.y=Math.max(space.top+clearance,Math.min(space.bottom-clearance,p.y));
    p.angle=p.dir*Math.sqrt(Math.max(0,1-p.yaw*p.yaw))*(p.angle+.12*Math.tanh(p.turn/.12)+.31*lift*burst.slope);
  }
  return fish.sort((a,b)=>a.i-b.i);
 }
-function inhabitants(t,age,visits){
+function inhabitants(t,age,visits,eye){
  const list=[];
  // Preserve the hero and distribute remaining animals over all panels.
  for(let i=0;i<23;i++)if(i===22||(i*7)%22<water.density-1)list.push({i,...jellyPose(i,t)});
- list.push(...school(t,age,visits));
+ list.push(...school(t,age,visits,eye));
  return list;
 }
 // World units are one LCD height. +Y points down, +depth behind the glass.
@@ -1003,19 +1043,28 @@ function cameraMotion(){
  };
 }
 let followEye;
+function swimX(x){
+ const side=x-span*.5,outer=Math.max(0,Math.abs(side)-span*.5+.9);
+ return x+Math.sign(side)*outer**3*.85;
+}
+function fishDepth(z,tropical){
+ return (tropical ? .10+.90*z : .15+1.65*z)/2.8;
+}
 // Depth limits in metres for a 2.8 m tank. All six panes share a world
 // origin, a viewing ray and a single far-to-near ordering with the reef.
 function parallaxPose(p,eye,screen){
  const fish=p.yaw!==undefined;
- const [near,far]=fish?(p.i>=50?[.10,1]:[.15,1.8]):
-                  p.i===22?[.05,.80]:p.i<12?[1.2,2.5]:[.4,1.5];
- const fraction=(near+(far-near)*p.depth)/2.8;
+ let fraction;
+ if(fish)fraction=fishDepth(p.depth,p.i>=50);
+ else{
+   const [near,far]=p.i===22?[.05,.80]:p.i<12?[1.2,2.5]:[.4,1.5];
+   fraction=(near+(far-near)*p.depth)/2.8;
+ }
  const d=screen[2]*fraction;
  // Ease into the wings and fade only at the two ends of the entire
  // wall. A close observer can see beyond the normal offscreen margins.
  const side=p.x-span*.5;
- const outer=Math.max(0,Math.abs(side)-span*.5+.9);
- const worldX=p.x+Math.sign(side)*outer**3*.85;
+ const worldX=swimX(p.x);
  const fade=Math.min(1,Math.max(0,(span*.5-Math.abs(side)+(fish?.2:.9))/.55));
  p.opacity=fade*fade*(3-2*fade);
  const worldY=p.y;
@@ -1395,7 +1444,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  gl.drawArrays(gl.POINTS,0,low?900:1800);
  const visible=(x,r)=>x+r>=left&&x-r<=left+width;
  const age=water.alarmAt?seconds-water.alarmAt/1000:Infinity;
- const creatures=inhabitants(t,age,head.length===16?head.slice(4):null);
+ const creatures=inhabitants(t,age,head.length===16?head.slice(4):null,eye);
  // Back-to-front fish use disjoint depth bands. Only reefs clear depth again.
  for(const pose of creatures)parallaxPose(pose,eye,screen);
  creatures.sort((a,b)=>b.depth-a.depth);
