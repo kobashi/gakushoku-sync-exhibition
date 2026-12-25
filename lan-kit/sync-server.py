@@ -1841,8 +1841,12 @@ class Viewpoint(object):
         # Match the virtual camera origin (LCD centre), gain and eye offset.
         def virtual(v, strength):
             g = WATER["gain"]
-            return [v[0]*g*strength, ((v[1]-15.5)*g-WATER["eyeOffset"]*.1)*strength,
-                    200+(v[2]-200)*strength]
+            x, height, distance = WATER["fixedView"]
+            idle = 1. - strength
+            # Graph Y increases downwards, saved height increases upwards.
+            return [x*idle + v[0]*g*strength,
+                    -height*idle + ((v[1]-15.5)*g-WATER["eyeOffset"]*.1)*strength,
+                    distance*idle + v[2]*strength]
         raw = virtual(self.raw, 1.) if self.raw and self.seen else None
         corrected = virtual(eye_cm(self.eye), self.eye[3]) if self.eye[2] else None
         seq = self.samples.get(panel, (None, None))[0]

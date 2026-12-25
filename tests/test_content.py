@@ -612,6 +612,18 @@ class Selection(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.server['ctl_command'](save)
 
+    def test_tracking_graph_fades_to_saved_view(self):
+        self.select('aquarium')
+        self.server['ctl_command'](dict(cmd='aquarium.set', key='fixedView', value=[40, 15, 290]))
+        self.server['ctl_command'](dict(cmd='aquarium.camera', enabled=True))
+        view = self.server['VIEW']
+        view.eye = [3., 0., .069282, .5]
+        view.record(1000, 1, None)
+        x, y, z = view.history[1][-1][2]
+        self.assertAlmostEqual(x, 20.)
+        self.assertAlmostEqual(y, -15.25)
+        self.assertAlmostEqual(z, 245.)
+
     def test_grid_temporary_shared_position_and_timeout(self):
         command=self.server['ctl_command']
         fixed=dict(cmd='aquarium.grid',mode='fixed',distance=290,x=0,height=0)

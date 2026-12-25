@@ -148,3 +148,21 @@ for(const tilt1 of [-15,0,8.5,25])for(const surface of [140,175,225])for(const s
  assert(Math.abs(estimate(water,head,1).percent-100*Math.max(0,y))<1e-8);
 }
 console.log('Waterline, window tilt and tracking fade OK');
+
+// The saved viewpoint is shared at rest. Moving it must not bias full tracking.
+const live=observer([4,.2,.07,1]);
+water.fixedView=[-45,15,290];
+const idle=observer([3,0,0,0]);
+const home=[span*.5-.45/.26775,.5-.15/.26775,2.9/.26775,span*.5];
+const assertPosition=(v,w)=>v.forEach((x,i)=>assert(Math.abs(x-w[i])<1e-8));
+assertPosition(idle,home);
+assertPosition(observer([4,.2,.07,1]),live);
+assertPosition(observer([4,.2,.07,.5]),live.map((v,i)=>(v+idle[i])/2));
+for(const strength of [0,.35,1]){
+ const sample=[4,.2,.07,strength];
+ Object.assign(water,{surface:140,tilt1:8,fixedView:[-45,-10,290]});
+ const screen=glassGeometry(1);
+ const [,y]=projectGlass(0,.5-140/267.75,screen[2],observer(sample),screen);
+ assert(Math.abs(estimate(water,sample,1).percent-100*Math.max(0,y))<1e-8);
+}
+console.log('Saved viewpoint, acquisition, loss and remote estimate OK');

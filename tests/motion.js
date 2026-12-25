@@ -83,3 +83,17 @@ clock.now=()=>1560;
 window.aquariumEye();
 assert.equal(window.walkLatest,null);
 assert.equal(window.walkLead,null);
+
+for(const tau of [0,.04]){
+ const home=[-45,-15,290,0],tracking=[60,10,140,0];
+ const follow=motionCm(home);
+ assert.deepEqual(follow(tracking.slice(),0,tau),home);
+ for(let i=1;i<=360;i++)follow(tracking.slice(),i*20,tau);
+ let previous=tracking;
+ for(let i=361;i<=720;i++){
+   const pos=follow(home.slice(),i*20,tau);
+   for(let j=0;j<3;j++)assert(Math.abs(pos[j]-previous[j])<=1.71);
+   previous=pos;
+ }
+ for(let j=0;j<3;j++)assert(Math.abs(previous[j]-home[j])<.001);
+}

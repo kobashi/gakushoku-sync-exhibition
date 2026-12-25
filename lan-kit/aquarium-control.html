@@ -50,7 +50,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <p id="gridSaved" role="status"></p>
 <button type="button" id="gridApply">通常表示に適用して保存</button>
 <button type="button" id="gridReset">通常表示を初期値に戻す（正面2 m・高さ0）</button>
-<p>視差なしで適用できます。検証を終了し、再起動後も6台に反映します。</p>
+<p>「視差なし」で保存します。「視差あり」でも起動時と全台で追跡を失った後はこの位置を使います。再起動後も6台共通です。</p>
 <h3>パース検証（5分間）</h3>
 <label>表示する形状　<select id="gridPattern" style="font:inherit;padding:6px">
 <option value="grid">消失点を確認する格子</option>
@@ -795,8 +795,9 @@ function plotEyes(rows,p){
 function seaEstimate(w,eye,p){
  const a=(w['tilt'+p]||0)*Math.PI/180,D=w.tank,S=w.surface;
  const physical=155-eye[1]*w.spacing,offset=w.eyeOffset||0;
- const E=(physical*w.gain+offset)*eye[3];
- const Z=2000+(Math.max(380,Math.min(10000,138.564/Math.max(.001,eye[2])))-2000)*eye[3];
+ const [,height,distance]=w.fixedView||[0,0,200];
+ const E=height*10*(1-eye[3])+(physical*w.gain+offset)*eye[3];
+ const Z=distance*10*(1-eye[3])+Math.max(380,Math.min(10000,138.564/Math.max(.001,eye[2])))*eye[3];
  const h=(E*D+Z*S)/((Z+D)*Math.cos(a)-(S-E)*Math.sin(a));
  const limit=133.875*Math.cos(a)-(S-133.875*Math.cos(a))*(Z+133.875*Math.sin(a))/(D-133.875*Math.sin(a));
  return {physical,E,limit,offset,percent:Math.min(100,Math.max(0,50-100*h/267.75))};
