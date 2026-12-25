@@ -72,6 +72,7 @@ fieldset{min-width:0;margin:6px 0;padding:10px;border:1px solid #41607d;border-r
 <details id="tuning"><summary>視点安定化　One Euro の調整</summary>
 <p>「視差・追従・カメラ探索」の「視点の追従」で新方式に切り替えます。調整はスライダーを離すと6台に保存されます。撮影向け・従来には影響しません。</p>
 <p>静止中に揺れる場合は最低周波数を下げるか不感帯を広げます。歩行に遅れる場合は β を上げます。速度の周波数を下げると速度の変化に鈍くなります。</p>
+<p id="depthNote" hidden>相対距離＋適応制御では、奥行きは専用フィルターで追従します。One Euro のZ軸の設定は従来方式で有効です。</p>
 <div id="sliders"></div><button id="defaultTune">新方式の推奨値に戻す</button>
 </details>
 <details id="roomSetup"><summary>環境自動キャリブレーション　約15秒</summary>
@@ -242,6 +243,7 @@ var waterFields = [
   ['snails','ガラス面のタニシ',[['なし',0],['3匹',3]]],
   ['motion','視点の追従',[['撮影向け','film'],['新方式 One Euro','euro'],['従来','classic']]],
   ['fusion','視点の推定方式',[['複数台で三角測量','multi'],['主カメラ＋距離補助','assist'],['単眼で比較','single']]],
+  ['depthMode','奥行きの追従',[['従来','standard'],['相対距離＋適応制御','relative']]],
   ['scan','カメラ探索（変更時は全台再読み込み）',[['固定範囲','fixed'],['自動ズーム','auto'],['自動ズーム＋HD','hd']]],
   ['detector','顔検出方式（変更時は全台再読み込み）',[['YuNet・標準','yunet'],['pico・予備','pico']]],
   ['gain','視差の強さ',[['弱',.5],['標準',1],['強',1.35]]]
@@ -301,11 +303,15 @@ function renderWater(){
   var settings=state.aquarium;
   waterPanel.hidden=state.content==='christmas'||!settings;
   if(waterPanel.hidden)return;
-  reflectTune(settings);
+  const adaptive=settings.depthMode==='relative'&&settings.motion==='euro'&&settings.fusion!=='single';
+  document.getElementById('depthNote').hidden=!adaptive;
+  reflectTune(settings,adaptive);
   glassSettings(settings);glassBtn.disabled=savingContent;
   waterFields.forEach(function(field){
     var group=document.getElementById('water-'+field[0]);
     group.hidden=['gain','motion','detector','scan','fusion'].includes(field[0])&&state.content!=='aquarium-camera';
+    if(field[0]==='depthMode')group.hidden=state.content!=='aquarium-camera'||!settings.depthMode||
+      settings.motion!=='euro'||settings.fusion==='single';
     group.querySelectorAll('button').forEach(function(btn,i){
       btn.setAttribute('aria-pressed',String(settings[field[0]]===field[2][i][1]));
       if(field[0]==='motion'&&field[2][i][1]==='euro')btn.hidden=!settings.euroTune;
@@ -733,12 +739,12 @@ for(let axis=0;axis<4;axis++){
  }
 }
 field('defaultTune').onclick=()=>sendWater({cmd:'aquarium.set',key:'euroTune',value:tuneDefault});
-function reflectTune(settings){
+function reflectTune(settings,adaptive){
  field('tuning').hidden=!settings.euroTune;
  if(!settings.euroTune)return;
  field('defaultTune').disabled=savingContent;
  knobs.forEach((input,i)=>{
-   input.disabled=savingContent;
+   input.disabled=savingContent||(adaptive&&i>=8&&i<12);
    if(!input.dataset.edit&&!savingContent){
      input.value=settings.euroTune[i];
      input.parentNode.querySelector('b').textContent=input.value;

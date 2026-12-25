@@ -679,6 +679,7 @@ WATER_OPTIONS = {
     "height6": (0, 810, 540),
     "fusion": ("multi", "single", "assist"),
     "motion": ("film", "classic", "euro"),
+    "depthMode": ("standard", "relative"),
     # Per axis: cutoff Hz, beta/cm, derivative cutoff Hz, dead band mm. Last: render ms.
     "euroTune": ([.8,.03,1,3, .6,.03,1,4, .4,.02,1,10, 40],),
     "spacing": (528,),
@@ -856,6 +857,8 @@ def _water_command(cmd, data):
             if new["sound"] == "off":
                 MICS.clear()
             switch = (new["motion"] == "euro") != (WATER["motion"] == "euro")
+            if switch or new["depthMode"] != WATER["depthMode"]:
+                VIEW.depth = RelativeDepth()
             WATER = new
             if changed or cmd == "aquarium.reset":
                 CAL.clear()
@@ -1646,6 +1649,103 @@ class WalkMotion(object):
         return result
 
 
+class RelativeDepth(object):
+    """Fuse ratios to per-camera references. Input cm, filter in metres."""
+    def __init__(self):
+        self.axis = None
+        self.refs = {}
+        self.initial = {}
+        self.start = self.last = self.tick = None
+        self.out = None
+
+    def update(self, now, walk, target):
+        # Only use observations near the selected viewer. Camera coordinates
+        # have already been rotated and translated into the common frame.
+        fresh = {}
+        for k, track in walk.tracks.items():
+            at, p = track[-1]
+            if (0 <= now-at <= 340 and abs(p[0]-target[0]) < 60
+                    and abs(p[1]-target[1]) < 45 and .55 < p[2]/target[2] < 1.8):
+                fresh[k] = (at, p[2]*.01)
+        if not fresh:
+            return self.out
+        latest = max(t for t, z in fresh.values())
+        if self.last is None or latest-self.last > 850:
+            self.__init__()
+            self.start = latest
+            self.out = target[2]*.01
+        if self.last is not None and latest <= self.last:
+            return self.out
+        self.last = latest
+        if self.tick is not None and latest-self.tick < 70:
+            return self.out
+        if self.axis is None:
+            # Count each exposure once, including cameras between detections
+            # when the initial window closes.
+            for k, (at, z) in fresh.items():
+                self.initial.setdefault(k, {})[at] = z
+            if latest-self.start < 550:
+                return self.out
+            base = dict((k, median_room(samples.values())) for k, samples in self.initial.items()
+                        if len(samples) >= 2)
+            if not base:
+                base = dict((k, z) for k, (_, z) in fresh.items())
+            # Prefer the nearest sustained, plausible range estimate.
+            middle = median_room(base.values())
+            anchor = min(z for z in base.values() if z >= .68*middle)
+            self.axis = AxisFilter(anchor)
+            self.refs = dict((k, (max(self.initial[k]), anchor/z)) for k, z in base.items())
+            self.initial.clear()
+            self.tick = latest
+            return self.out
+
+        dt = min(.25, (latest-self.tick)*.001)
+        self.tick = latest
+        values = []
+        joining = []
+        for k, (at, z) in fresh.items():
+            if k in self.refs and at-self.refs[k][0] <= 850:
+                scale = self.refs[k][1]
+                values.append(z*scale)
+                self.refs[k] = (at, scale)
+            else:
+                joining.append(k)
+        # A joining camera inherits the distance from overlapping tracks.
+        # Without overlap, retain continuity and allow later relative motion.
+        centre = median_room(values) if values else self.axis.x
+        for k in joining:
+            at, z = fresh[k]
+            self.refs[k] = (at, max(.55, min(1.8, centre/z)))
+        if not values:
+            self.axis.v = 0.
+            return self.out
+
+        # Reject isolated changes; let coherent approach/retreat lower the
+        # observation variance. Lateral motion alone does not open this gate.
+        z = self.axis.x
+        delta = centre-self.out
+        coherent = sum(1 for k in fresh if k in walk.votes and walk.votes[k][2][2]*delta > 0)
+        band = max(.04, .015*z) if coherent >= 2 else max(.08, .035*z)
+        agree = sum(1 for v in values if (v-self.out)*delta > 0 and abs(v-self.out) > band*.6)
+        moving = abs(delta) > band and agree >= max(2, len(values)//2+1)
+        if moving:
+            sigma, speed = .045, 1.65
+        else:
+            sigma, speed = .24, .05
+            self.axis.v *= .25
+        if len(values) == 1 and abs(delta) > 2*band:
+            sigma, speed = .14, .42
+        innovation = max(-.32, min(.32, centre-z))
+        self.axis.correct(z+innovation, dt, sigma*sigma)
+        self.axis.x = max(.38, min(10., self.axis.x))
+        # Never snap the displayed range when a scale is acquired.
+        limit = dt*max(speed, 1. if latest-self.start < 2000 else 0.)
+        error = self.axis.x-self.out
+        if abs(error) > .012:
+            self.out += max(-limit, min(limit, error))
+        return self.out
+
+
 class Viewpoint(object):
     def __init__(self):
         self.multi = MultiView(WATER)
@@ -1661,6 +1761,7 @@ class Viewpoint(object):
         self.visits = [0.]*6
 
         self.walk = WalkMotion()
+        self.depth = RelativeDepth()
         self.samples = {}
         self.range_scale = 1.
         self.anchor = self.anchor_at = None
@@ -1855,6 +1956,10 @@ class Viewpoint(object):
             if euro:
                 at = self.multi.at if multi else self.samples[self.owner][1]
                 self.euro_step(at, "multi" if multi else self.owner)
+                if WATER["depthMode"] == "relative" and WATER["fusion"] != "single":
+                    depth = self.depth.update(now, self.walk, self.raw)
+                    if depth is not None:
+                        self.eye[2] = .138564/depth
             elif film:
                 self.film_step(now, dt, target, "multi" if multi else self.owner)
             else:

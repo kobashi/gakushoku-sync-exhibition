@@ -150,3 +150,62 @@ class WalkTests(unittest.TestCase):
         walk.filters[2][0].v = -.8
         self.assertEqual(walk.direction(500, [50,0,280], lead), [1,0,0])
         self.assertEqual(lead, [0.]*3)
+
+
+class RelativeDepthTests(unittest.TestCase):
+    def setUp(self):
+        self.walk = server['WalkMotion']()
+        self.depth = server['RelativeDepth']()
+
+    def frame(self, t, metres, bias):
+        for k, scale in bias.items():
+            self.walk.observe(k, t, [0, 0, metres*100*scale])
+        return self.depth.update(t, self.walk, [0, 0, metres*100])
+
+    def test_handoff_and_reacquisition(self):
+        for i in range(65):
+            cameras = {1: 1., 2: 1.3} if i < 25 else {2: 1.3, 3: 1.4}
+            if i > 40:
+                cameras = {3: 1.4}
+            self.assertAlmostEqual(self.frame(i*100, 3., cameras), 3.)
+        self.assertAlmostEqual(self.frame(8000, 1.8, {4: 1.}), 1.8)
+
+    def test_approach_and_retreat(self):
+        for speed in (.25, 1., 1.4):
+            self.setUp()
+            for i in range(101):
+                t = i*.1
+                z = 3.-speed*max(0., min(t-3., 1., 8.-t))
+                out = self.frame(i*100, z, {1: 1., 2: 1.25, 3: 1.32})
+                if i in (45, 65, 85, 100):
+                    self.assertAlmostEqual(out, z, delta=.04)
+
+    def test_single_spike_and_duplicate(self):
+        for i in range(31):
+            self.frame(i*100, 3., {1: 1., 2: 1.1, 3: 1.25})
+        self.assertAlmostEqual(self.frame(3100, 3., {1: 1.5, 2: 1.1, 3: 1.25}), 3.)
+        state = vars(self.depth.axis).copy()
+        self.frame(3100, 3., {1: 1.3, 2: 1.4, 3: 1.5})
+        self.assertEqual(state, vars(self.depth.axis))
+
+    def test_mode_and_xy_compatibility(self):
+        self.assertEqual(server['_water_defaults']()['depthMode'], 'standard')
+        self.assertFalse(server['_valid_option']('depthMode', 'bad'))
+        water = server['Viewpoint'].update.__globals__['WATER']
+        saved = water.copy()
+        try:
+            for fusion in ('assist','single'):
+                views = [server['Viewpoint'](), server['Viewpoint']()]
+                for i in range(40):
+                    for k in (1, 2, 3):
+                        results = []
+                        for view, mode in zip(views, ('standard','relative')):
+                            water.update(fusion=fusion, motion='euro', depthMode=mode)
+                            now = 100000+i*100+k
+                            results.append(view.update(now, k, [3.+i*.01, .3, .05], stamp=now)['eye'])
+                        self.assertEqual(results[0][:2], results[1][:2])
+                        if fusion == 'single':
+                            self.assertEqual(*results)
+                self.assertEqual(views[1].depth.axis is None, fusion == 'single')
+        finally:
+            water.update(saved)
