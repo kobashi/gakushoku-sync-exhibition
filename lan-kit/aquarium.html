@@ -1094,14 +1094,19 @@ function parallaxPose(p,eye,screen){
 // across the whole wall, including hidden bezel gaps. Meshes are static.
 const reefShader=program(windowGL+`
 attribute vec3 a,pigment;
-uniform vec2 view;
+uniform vec2 view,space;
 uniform vec4 eye;
 varying vec3 color,world;
 void main(){
- float z=clamp(a.z,0.,1.);
- vec2 pos=throughGlass(a.xy+vec2(0.,screen.w-.5042),z,eye);
- gl_Position=vec4((pos.x-view.x)*2./view.y-1.,1.-pos.y*2.,z*1.8-.9,1.);
- color=pigment;world=a;
+ // Foreground vertices are already in physical space. The distant
+ // landscape still expands with the configured length of the tank.
+ float d=space.x*a.z;
+ vec2 p=vec2(a.x+(a.x-eye.w)*d*space.y,a.y+screen.w-.5042);
+ float w=max(.08,eye.z+d+(p.y-eye.y)*screen.x);
+ vec2 hit=eye.xy+(p-eye.xy)*((eye.z-(eye.y-.5)*screen.x)/w);
+ vec2 clip=vec2((hit.x-view.x)*2./view.y-1.,(1.-2.*hit.y)/screen.y);
+ gl_Position=vec4(clip*w,w-eye.z,w);
+ color=pigment;world=vec3(a.xy,d/screen.z);
 }`,`
 uniform vec3 light;
 uniform vec2 flow;
@@ -1123,6 +1128,17 @@ void main(){
 }`);
 function buildReef(layer){
  const depth=[.91,.49,.055][layer], verts=[];
+ // Place the centre once using the original 2.8 m layout. Local offsets
+ // are in LCD heights on ALL axes, independent of tank length or viewer.
+ const front=layer===2;
+ const layoutDepth=2.8/glassH;
+ let shiftX=0,shiftZ=0;
+ function anchor(x,z){
+   if(!front)return;
+   const distance=z*layoutDepth;
+   shiftX=(x-span*.5)*distance*.133875;
+   shiftZ=distance-z;
+ }
  // Generate the same geometry on either side of every join.
  let key=977+layer*83;
  function rnd(){key=(Math.imul(key,1664525)+1013904223)>>>0;return key/4294967296}
@@ -1135,7 +1151,7 @@ function buildReef(layer){
    const shade=.26+.86*sun;
    for(const p of [a,b,c]){
      const k=(p[4]??shade)*(p[3]??1);
-     verts.push(p[0],p[1],p[2],paint[0]*k,paint[1]*k,paint[2]*k);
+     verts.push(p[0]+shiftX,p[1],p[2]+shiftZ,paint[0]*k,paint[1]*k,paint[2]*k);
    }
  }
  function grid(m,n,point,paint){
@@ -1152,6 +1168,7 @@ function buildReef(layer){
  const basalt=[.074,.202,.245],slate=[.084,.27,.29],jade=[.094,.43,.36];
  const coral=[.91,.365,.245],gold=[.81,.54,.26],pearl=[.79,.69,.56];
  function rock(x,y,z,rx,ry,rz,paint=basalt){
+   anchor(x,z);
    const phase=TAU*rnd();
    const pebble=rx<.05;
    grid(pebble?6:low?8:11,pebble?4:low?5:7,(a,b)=>{
@@ -1160,7 +1177,7 @@ function buildReef(layer){
      const r=f*cos(v);
      const lit=Math.max(0,-.34*cos(u)*cos(v)-.84*sin(v)-.38*sin(u)*cos(v)+.12*sin(4*u+phase+v));
      return [x+rx*(cos(u)*r+.14*sin(v+phase)),y+ry*sin(v)*(.95+.05*f),
-       z+rz*r*sin(u),.27+.71*(1-b)+.135*(1+sin(13*u+35*v+phase)),.21+.94*lit];
+       z+(front?Math.max(rz,.62*rx):rz)*r*sin(u),.27+.71*(1-b)+.135*(1+sin(13*u+35*v+phase)),.21+.94*lit];
    },paint);
  }
  function tube(x,y,z,X,Y,Z,r,R,paint){
@@ -1172,6 +1189,7 @@ function buildReef(layer){
    },paint);
  }
  function fan(x,y,z,size,paint){
+   anchor(x,z);
    function twig(x,y,z,dir,len,level){
      const end=dir+.36*(rnd()-.5);
      const X=x+sin(end)*len,Y=y-cos(end)*len,Z=z+len*(rnd()-.5)*.85;
@@ -1184,6 +1202,7 @@ function buildReef(layer){
    for(let i=-2;i<=2;i++)twig(x,y,z,i*.5,size*(.19+rnd()*.15),4);
  }
  function grass(x,y,z,h,paint){
+   anchor(x,z);
    for(let i=0;i<14;i++){
      const a=rnd()*TAU,s=h*(.42+.76*rnd()),bend=(rnd()-.5)*s;
      grid(2,13,(u,v)=>{
@@ -1194,6 +1213,7 @@ function buildReef(layer){
    }
  }
  function sponges(x,y,z,h,paint){
+   anchor(x,z);
    for(let i=0;i<10;i++){
      const dx=(rnd()-.5)*h,r=h*(.047+.055*rnd()),height=h*(.32+.64*rnd());
      const X=x+dx,Y=y-height,Z=z+.03*sin(i*4);
@@ -1205,22 +1225,27 @@ function buildReef(layer){
    }
  }
  function scallop(x,y,z,r){
-   grid(72,9,(a,v)=>{
-     const t=(a-.5)*2.37,f=sin(a*TAU*12);
-     const l=r*v*(1+.022*f);
-     return [x+l*sin(t),y-l*cos(t+.46)*.66,z-l*(.26+.046*f),.67+.32*v+.16*f];
+   anchor(x,z);
+   // Two ribbed valves meet along the curved rim and at the hinge.
+   grid(low?36:72,10,(a,b)=>{
+     const t=(a-.5)*2.37,f=sin(a*TAU*12),v=1-Math.abs(2*b-1);
+     const l=r*v*(1+.022*f),bow=sin(Math.PI*v)*sin(Math.PI*a);
+     const shell=(b<.5?-1:1)*r*bow*(.19+.026*f);
+     return [x+l*sin(t),y-l*cos(t+.46)*.66+.48*shell,
+       z-l*.39+shell,.67+.32*v+.16*f,b<.5?.84+.18*f:.53+.09*f];
    },pearl);
  }
  function star(x,y,z,r){
-   for(let j=0;j<5;j++){
-     const t=j*TAU/5+.28;
-     grid(10,10,(a,b)=>{
-       const len=r*b,side=r*((2*a-1)*.255*(1-b*b)+.12*b*b*sin(3*t));
-       const rib=sin(a*Math.PI)*(1-b);
-       return [x+len*cos(t)-side*sin(t),y+.64*(len*sin(t)+side*cos(t)),
-         z-.024*rib,.72+.68*rib+.23*cos(42*b)];
-     },coral);
-   }
+   anchor(x,z);
+   // One continuous domed body with five tapered arms and a rolled edge.
+   grid(low?40:70,7,(a,b)=>{
+     const t=TAU*a+.28,arm=Math.pow(.5+.5*cos(5*(t-.28)),3);
+     const u=Math.min(1,b*7/5),under=Math.max(0,b*7-5);
+     const l=r*u*(.32+.68*arm)*(1-.5*under);
+     const h=r*(.26*(1-u*u)+.085-.085*under);
+     return [x+l*cos(t),y+.72*l*sin(t)-.69*h,z-.69*l*sin(t)-.72*h,
+       .88+.12*cos(u*21)+.17*arm,.92-.25*u*sin(t)-.24*under];
+   },coral);
  }
  // All six views sample one continuous terrain, including the hidden strips.
  // Keep seeds independent of visibility and tessellation.
@@ -1245,6 +1270,7 @@ function buildReef(layer){
    return .59+.12*cos(u*3.1)+.10*sin(5.2*u)+.32*cut+strata;
  }
  function terrain(profile,z,relief,paint){
+   anchor(span*.5,z);
    const n=layer===2?6:10;
    grid(low?384:576,n,(u,v)=>{
      const x=(span+2.6)*u-1.3,top=profile(x);
@@ -1252,12 +1278,13 @@ function buildReef(layer){
      const height=top+(1.12-top)*v;
      const ripple=sin(57*height+4*sin(x*6)+fault);
      const light=.70+.16*fault+.11*ripple+.19*cos(v*5)+.1*sin(5*x+v);
-     return [x,height,z-relief*(.64*v+.095*fault+.04*ripple),
+     return [front?span*.5+(x-span*.5)*(1.+z*layoutDepth*.133875):x,height,z-relief*(.64*v+.095*fault+.04*ripple),
        .52+.51*(1-v),light];
    },paint);
  }
  // Tapered, twisting limbs. Continuous ridges follow the grain of the wood.
  function driftwood(center,dir,length,base,lift){
+   anchor(center,.116);
    const timber=[.34,.284,.204],phase=center*11;
    function limb(path,r,twist,segments){
      grid(low?9:r>.05?26:12,segments,(u,t)=>{
@@ -1304,6 +1331,8 @@ function buildReef(layer){
      }
      fan(x+(i===2?.06:-.045),floorY(x)-.11,.067,i===2?.47:.43,i===2?gold:coral);
      fan(x+(i===2?-.26:.27),floorY(x)-.044,.047,.217,i===2?coral:jade);
+     rock(x+(i===2?.06:-.045),floorY(x)-.043,.067,.119,.094,.071,slate);
+     rock(x+(i===2?-.26:.27),floorY(x)+.01,.047,.102,.076,.064,slate);
    }else{
      driftwood(x,i===3?-1:1,i===3?1.63:1.27,floorY(x)+.018,i===5?.31:i===3?.26:.215);
      const X=x+(i===3?.32:-.3);
@@ -1359,6 +1388,13 @@ function buildReef(layer){
    for(let j=0;j<36;j++){
      rock(x+(rnd()-.5)*.63,.984+lift+.032*rnd(),.028,.016+.025*rnd(),.01+.024*rnd(),.011,j%6?slate:pearl);
    }
+   // Contact stones share the depth of their occupants. Add them after
+   // the seeded pebbles to preserve the layout in both quality modes.
+   const seat=i%2?x-.21:x-.09;
+   rock(seat,.999+lift,.037,.115,.052,.054,slate);
+   if(i===0||i===4||i===5)
+     rock(x,.986+lift,i===5?.062:.051,.128,.085,.075,basalt);
+   else rock(x,.996+lift,.06,.157,.061,.079,slate);
  }
  const buffer=gl.createBuffer();
  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
@@ -1367,16 +1403,16 @@ function buildReef(layer){
  const data=new Float32Array(verts), batches=[];
  for(let k=0;k<data.length;k+=6*1152){
    const end=Math.min(data.length,k+6*1152);
-   let lo=Infinity,hi=-Infinity,minY=Infinity,maxY=-Infinity,near=1,far=0;
+   let lo=Infinity,hi=-Infinity,minY=Infinity,maxY=-Infinity,near=Infinity,far=0;
    for(let j=k;j<end;j+=6){
      lo=Math.min(lo,data[j]);hi=Math.max(hi,data[j]);
      minY=Math.min(minY,data[j+1]);maxY=Math.max(maxY,data[j+1]);
      near=Math.min(near,data[j+2]);far=Math.max(far,data[j+2]);
    }
-   batches.push({lo,hi,minY,maxY,near:Math.max(0,near),far:Math.min(1,far),start:k/6,count:(end-k)/6});
+   batches.push({front,lo,hi,minY,maxY,near:Math.max(0,near),far,start:k/6,count:(end-k)/6});
  }
  gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
- const bounds={minY:Infinity,maxY:-Infinity,near:1,far:0};
+ const bounds={front,minY:Infinity,maxY:-Infinity,near:Infinity,far:0};
  for(const b of batches){
    bounds.minY=Math.min(bounds.minY,b.minY);bounds.maxY=Math.max(bounds.maxY,b.maxY);
    bounds.near=Math.min(bounds.near,b.near);bounds.far=Math.max(bounds.far,b.far);
@@ -1388,7 +1424,7 @@ function reefVisible(b,view,eye,screen){
  let lo=Infinity,hi=-Infinity;
  const num=eye[2]-(eye[1]-.5)*screen[0];
  for(let j=0;j<4;j++){
-   const d=screen[2]*(j&1?b.near:b.far),ref=1+d*.133875;
+   const d=(b.front?1:screen[2])*(j&1?b.near:b.far),ref=b.front?1:1+d*.133875;
    const y=(j&2?b.minY:b.maxY)+screen[3]-.5042-.5;
    const scale=num/Math.max(.08,num+d+y*screen[0]);
    const origin=eye[0]+(eye[3]*(1-ref)-eye[0])*scale;
@@ -1401,7 +1437,7 @@ function reefRegion(bounds,eye,screen,pad){
  let low=1,high=0;
  const num=eye[2]-(eye[1]-.5)*screen[0];
  for(let j=0;j<4;j++){
-   const d=screen[2]*(j&1?bounds.near:bounds.far);
+   const d=(bounds.front?1:screen[2])*(j&1?bounds.near:bounds.far);
    const y=(j&2?bounds.minY:bounds.maxY)+screen[3]-.5042-.5;
    const k=num/Math.max(.08,num+d+y*screen[0]);
    const v=.5-(eye[1]-.5+(.5+y-eye[1])*k)/screen[1];
@@ -1484,7 +1520,7 @@ function drawReef(layer,view,eye,light,flow,screen){
 }
 function drawReefMesh(layer,view,eye,light,flow,screen){
  gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);
- reefShader('screen',screen,'view',view,'eye',eye,'light',light,'flow',flow);
+ reefShader('space',layer.bounds.front?[1,0]:[screen[2],.133875],'screen',screen,'view',view,'eye',eye,'light',light,'flow',flow);
  gl.bindBuffer(gl.ARRAY_BUFFER,layer.buffer);
  gl.enableVertexAttribArray(1);
  gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
