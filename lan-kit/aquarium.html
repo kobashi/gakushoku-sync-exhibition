@@ -953,13 +953,31 @@ function observer(head){
 // Limit the error fed to a critically damped spring to bound its velocity.
 function cameraMotion(){
  const position=[span*.5,.5,2/glassH],velocity=[0,0,0];
+ const previous=position.slice(),lead=[0,0,0];
  const limits=[.85,.29,.58],walking=[1.85,.85,1.35]; // metres/second
  let last;
- return (eye,ms,tau,walk)=>{
+ return (eye,ms,tau,walk,leadCm,gain=1,latest)=>{
    const dt=last===undefined?0:Math.max(0,Math.min(.065,(ms-last)*.001));
    last=ms;
    for(let i=0;i<3;i++){
+     const delta=eye[i]-previous[i];
+     previous[i]=eye[i];
      if(tau){
+       // Stop extending the target as soon as the interpolated path stalls
+       // or reverses. Limit the lead to 120 ms of observed screen motion.
+       const direction=walk?.[i],cm=leadCm?.[i];
+       const predict=dt>0&&direction*delta>0&&direction*cm>0;
+       const offset=predict?direction*Math.min(Math.min(i===0?15:6,Math.abs(cm)*(i===2?1:gain))*.01/glassH,
+                                               Math.abs(delta)*.12/dt):0;
+       lead[i]+=(offset-lead[i])*(1-Math.exp(-dt/.05));
+       if(delta*lead[i]<0||!latest||direction*lead[i]<=0)lead[i]=0;
+       if(latest&&lead[i]){
+         // The buffer already knows part of the next 120 ms. Allow only
+         // a small extrapolation past its freshest observation at a stop.
+         const sign=Math.sign(lead[i]),remaining=sign*(latest[i]-eye[i]);
+         const margin=(i===0 ? .02 : .01)/glassH;
+         eye[i]+=sign*Math.min(Math.abs(lead[i]),Math.max(0,remaining+margin));
+       }
        // Accelerate only along a confirmed movement, never away from the target.
        const fast=walk?.[i]*(eye[i]-position[i])>0;
        const limit=(fast?walking[i]:limits[i])*dt/glassH;
@@ -969,6 +987,7 @@ function cameraMotion(){
        eye[i]=position[i];
        continue;
      }
+     lead[i]=0;
      const omega=i===0?14:10;
      const bound=2*limits[i]/(glassH*omega);
      const error=Math.min(bound,Math.max(-bound,position[i]-eye[i]));
@@ -1322,7 +1341,8 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  if(interaction==='1'&&fixed===null&&!overview){
    if(!followEye)followEye=cameraMotion();
    const target=window.logViewActive?[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100]:null;
-   followEye(eye,performance.now(),water.motion==='euro'?(water.euroTune?.[12]||40)*.001:0,window.walkDirection);
+   followEye(eye,performance.now(),water.motion==='euro'?(water.euroTune?.[12]||40)*.001:0,window.walkDirection,window.walkLead,water.gain||1,
+             window.walkLatest?observer(window.walkLatest):null);
    if(cameraDebug||target)window.drawnEye=[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100];
    if(target)window.logViewFrame(target,window.drawnEye);
  }
@@ -1454,7 +1474,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=16';
+ tracker.src='head/view.js?v=17';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
  scanner.src='head/zoom.js?v=3';

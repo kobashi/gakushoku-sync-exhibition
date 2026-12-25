@@ -122,3 +122,31 @@ class WalkTests(unittest.TestCase):
             self.assertEqual(view.update(t+600, 2, None)['walk'], [0]*3)
         finally:
             water.update(saved)
+
+    def test_kalman_lead_is_per_camera_and_expires(self):
+        walk = server['WalkMotion']()
+        for t in range(0, 1001, 100):
+            for panel in range(1, 4):
+                walk.observe(panel, t, [t*.10, -t*.06, 240+panel*30-t*.08])
+        target = [100, -60, 220]
+        lead = [0.]*3
+        self.assertEqual(walk.direction(1100, target, lead), [1,-1,-1])
+        self.assertAlmostEqual(lead[0], 12., delta=1.)
+        self.assertEqual(lead[1:], [-6., -6.])
+        older = [0.]*3
+        self.assertEqual(walk.direction(1300, target, older), [1,-1,-1])
+        self.assertEqual(older, [0.]*3)
+        for panel in range(1, 4):
+            walk.observe(panel, 1600, target)
+        self.assertEqual(walk.direction(1600, target, older), [0]*3)
+        self.assertTrue(all(a.v == 0. for a in walk.filters[1]))
+
+    def test_prediction_requires_velocity_agreement(self):
+        walk = server['WalkMotion']()
+        for t in range(0, 501, 100):
+            walk.observe(1, t, [t*.1, 0, 260])
+            walk.observe(2, t, [t*.1, 0, 300])
+        lead = [0.]*3
+        walk.filters[2][0].v = -.8
+        self.assertEqual(walk.direction(500, [50,0,280], lead), [1,0,0])
+        self.assertEqual(lead, [0.]*3)

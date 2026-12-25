@@ -1586,6 +1586,7 @@ class WalkMotion(object):
     def __init__(self):
         self.tracks = {}
         self.votes = {}
+        self.filters = {}
 
     def observe(self, panel, at, point):
         track = self.tracks.get(panel, [])
@@ -1594,6 +1595,14 @@ class WalkMotion(object):
         if track and at-track[-1][0] > 370:
             track = []
         track = [(t, p) for t, p in track if at-t <= 520]
+        # Keep each camera's distance bias out of the velocity estimate.
+        # AxisFilter uses metres. Its position never replaces the Euro target.
+        if not track:
+            self.filters[panel] = [AxisFilter(x*.01) for x in point]
+        else:
+            dt = (at-track[-1][0])*.001
+            for axis, x, sigma in zip(self.filters[panel], point, (.045, .04, .12)):
+                axis.correct(x*.01, dt, sigma*sigma)
         track.append((at, point))
         self.tracks[panel] = track
         self.votes.pop(panel, None)
@@ -1612,17 +1621,28 @@ class WalkMotion(object):
             speeds.append(speed if valid and threshold <= abs(speed) <= 300 else 0.)
         self.votes[panel] = (at, point, speeds)
 
-    def direction(self, now, target):
+    def direction(self, now, target, lead=None):
         result = [0, 0, 0]
         if not target:
             return result
-        nearby = [v for at, p, v in self.votes.values()
+        nearby = [(panel, v) for panel, (at, p, v) in self.votes.items()
                   if 0 <= now-at <= 380 and abs(p[0]-target[0]) < 55
                   and abs(p[1]-target[1]) < 40 and abs(p[2]-target[2]) < 110]
         for i in range(3):
-            votes = [v[i] for v in nearby if v[i]]
-            if len(votes) >= (3 if i == 2 else 2) and min(votes)*max(votes) > 0:
-                result[i] = 1 if votes[0] > 0 else -1
+            required = 3 if i == 2 else 2
+            votes = [v[i] for _, v in nearby if v[i]]
+            if len(votes) < required or min(votes)*max(votes) <= 0:
+                continue
+            sign = result[i] = 1 if votes[0] > 0 else -1
+            if lead is None:
+                continue
+            # Use the slower of recent displacement and Kalman speed. Only
+            # predict when fresh velocities still agree with the walk.
+            speeds = sorted(min(abs(v[i]), sign*self.filters[k][i].v*100.)
+                            for k, v in nearby if v[i] and now-self.votes[k][0] <= 280)
+            if len(speeds) >= required and speeds[0] > 0:
+                speed = speeds[(len(speeds)-1)//2]
+                lead[i] = round(sign*min((15., 6., 6.)[i], speed*.12), 2)
         return result
 
 
@@ -1865,8 +1885,10 @@ class Viewpoint(object):
             old = self.visits[i]
             self.visits[i] += (self.approach[i]-old)*dt/(1650.+dt)
             rates.append((self.approach[i]-self.visits[i])/1.65)
+        lead = [0., 0., 0.]
+        walk = self.walk.direction(now, self.raw if euro and self.input_source else None, lead)
         return {"now": now, "eye": list(self.eye),
-                "walk": self.walk.direction(now, self.raw if euro and self.input_source else None),
+                "walk": walk, "leadCm": lead,
                 "waypoints": [round(x,5) for x in self.visits+rates],
                 "hint": self.multi.hint(now, panel) if self.owner is not None else None}
 

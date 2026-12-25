@@ -56,3 +56,30 @@ assert.deepEqual(window.walkDirection,[1,0,0]);
 clock.now=()=>1600;
 window.aquariumEye();
 assert.equal(window.walkDirection,null);
+
+// Simulated 1 m/s walking, then an abrupt stop and a reversal. Units in cm.
+const motionCm=new Function('span','glassH',html.slice(html.indexOf('function cameraMotion'),html.indexOf('let followEye'))+';return cameraMotion')(0,.01);
+for(const fps of [15,30,60]){
+ const follow=motionCm(),baseline=motionCm();
+ let peak=0;
+ for(let n=0;n<=3*fps;n++){
+   const t=n/fps,x=Math.min(t,1)*100-Math.max(0,t-2)*100;
+   const sign=t>2?-1:1,dir=[sign,0,0],lead=[sign*12,0,0];
+   const latest=[t>2?x-12:Math.min(x+12,100),.5,200];
+   const orig=baseline([x,.5,200],t*1000,.04,dir)[0];
+   const pos=follow([x,.5,200],t*1000,.04,dir,lead,1,latest)[0];
+   if(t>.5&&t<.8)assert(pos>orig+7&&pos<=x+12);
+   if(t>=1&&t<=2)peak=Math.max(peak,pos);
+   if(t===2)assert(Math.abs(pos-100)<.01);
+   if(t>2.5)assert(pos<orig-7&&pos>=x-12);
+ }
+ assert(peak<=102);
+}
+buffer.at(-1).leadCm=[12,0,0];
+clock.now=()=>1320;
+window.aquariumEye();
+assert.deepEqual(window.walkLead,[12,0,0]);
+clock.now=()=>1560;
+window.aquariumEye();
+assert.equal(window.walkLatest,null);
+assert.equal(window.walkLead,null);
