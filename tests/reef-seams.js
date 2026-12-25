@@ -38,9 +38,9 @@ for(const low of [false,true])for(const bezel of [0,105,160]){
       for(const b of batches){
         let lo=Infinity,hi=-Infinity;
         for(let j=b.start*6;j<(b.start+b.count)*6;j+=6){
-          const d=.1*screen[2]*Math.min(1,Math.max(0,vertices[j+2])),ref=1+d*.133875;
+          const d=screen[2]*Math.min(1,Math.max(0,vertices[j+2])),ref=1+d*.133875;
           const px=projectGlass(eye[3]+(vertices[j]-eye[3])*ref,
-            .5+(vertices[j+1]+screen[3]-.5042-.5)*ref,d,eye,screen)[0];
+            vertices[j+1]+screen[3]-.5042,d,eye,screen)[0];
           lo=Math.min(lo,px);hi=Math.max(hi,px);
         }
         for(const v of views)if(hi>=v[0]&&lo<=v[0]+w)assert(reefVisible(b,v,eye,screen));

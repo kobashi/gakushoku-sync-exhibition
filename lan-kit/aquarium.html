@@ -421,7 +421,7 @@ void main(){uv=a.xy*2.-1.;gl_Position=project(uv*2.4);}`,`
 varying vec2 uv;uniform vec3 tint;uniform float gain;
 void main(){float d=max(0.,1.-dot(uv,uv));gl_FragColor=vec4(tint*gain*d*d*d,1.);}`);
 const dome=program(body+`
-uniform vec2 pitch;
+uniform mediump vec2 pitch;
 varying vec2 uv;varying vec3 surf;varying vec4 lens;
 void main(){
  float u=a.x*6.2831853,v=a.y,b=v*1.82;
@@ -443,7 +443,7 @@ void main(){
 
 }`,`
 ${waterShader}
-uniform sampler2D tex,innerMap;uniform vec3 tint;uniform float glow,detail,depthFade,haze;uniform vec3 light;
+uniform mediump vec2 pitch;uniform sampler2D tex,innerMap;uniform vec3 tint;uniform float glow,detail,depthFade,haze,opacity;uniform vec3 light;
 varying vec2 uv;varying vec3 surf;varying vec4 lens;
 void main(){
  vec3 m=texture2D(tex,uv,1.65*depthFade).rgb;
@@ -459,7 +459,10 @@ void main(){
  float alpha=0.;
  if(detail>.5){
    vec3 organ=texture2D(innerMap,lens.zw,2.*depthFade).rgb*(1.-haze);
-   col+=organ*glow*(tint*.099+vec3(.086,.027,.021))*(1.-edge);
+   // The underside exposes the radial canals through the rim.
+   float underside=smoothstep(.02,.65,-pitch.x);
+   col+=organ*glow*(tint*.099+vec3(.086,.027,.021))*(1.-edge)*(1.+.72*underside);
+   col+=tint*(.14*rim+.04*frill)*underside*(1.-haze);
    alpha=(.19+.15*edge)*(1.-.85*haze);
    float sun;
    float dy=(lens.y-.5)*screen.y,glassZ=-dy*screen.x;
@@ -467,7 +470,7 @@ void main(){
    vec2 ray=(glass-eye.xy)/max(.08,eye.z+glassZ);
    col+=alpha*light*waterAt(glass,ray,glassZ,sun);
  }
- gl_FragColor=vec4(col,alpha);
+ gl_FragColor=opacity*vec4(col,alpha);
 }`);
 const silk=program(body+`
 uniform float pixels,jet,turn;uniform vec2 pitch;
@@ -481,7 +484,7 @@ void main(){
  float wave=t*1.6-7.*v+angle;
  float len=mix(1.7+1.04*sin(angle*4.)+.9,1.48+.32*sin(angle),arm);
  float x=cos(angle)*mix(.92,.34,arm)*(1.-.21*p);
- float y=.13+pitch.x*sin(angle)+v*len*mix(1.,pitch.y,.76);
+ float y=.13*pitch.y+pitch.x*sin(angle)*mix(.92,.34,arm)*(1.-.21*p)+v*len*mix(1.,pitch.y,.76);
  y+=strokeOffset(jet)-strokeOffset(jet-lag);
  x+=turn*lag*v*.32;
  float curl=wave-6.*v+2.*sin(v*5.+angle);
@@ -563,7 +566,7 @@ const clownSkins=Array.from({length:50},(_,id)=>{
 const distantFish=mesh(12,8,6);
 const fishGrid=mesh(24,14,6);
 const swimmer=program(body+`
-uniform float face,effort,yaw,finPhase;uniform mediump float tropical;
+uniform float face,effort,yaw,finPhase;uniform vec2 elevation;uniform mediump float tropical;
 varying vec2 uv;
 varying float fin,shine;
 float bend(float s){
@@ -624,11 +627,12 @@ void main(){
  float c=face*sqrt(max(0.,1.-yaw*yaw));
  float facing=c*cos(b)-yaw*sin(b);
  shine*=.75+.25*abs(facing);
- gl_Position=project(vec2(c*spine.x-yaw*spine.y,y));
- gl_Position.z=-.75*(yaw*spine.x+c*spine.y);
+ float nearZ=yaw*spine.x+c*spine.y;
+ gl_Position=project(vec2(c*spine.x-yaw*spine.y,y*elevation.y-nearZ*elevation.x));
+ gl_Position.z=-.75*(nearZ*elevation.y+y*elevation.x);
 }`,`
 uniform sampler2D tex;
-uniform float depthFade,haze;uniform mediump float tropical;
+uniform float depthFade,haze,opacity;uniform mediump float tropical;
 varying vec2 uv;
 varying float fin,shine;
 void main(){
@@ -645,7 +649,7 @@ void main(){
  }
  vec3 absorption=exp(-haze*mix(vec3(2.8,1.15,.56),vec3(1.52,.92,.52),tropical));
  vec3 pigment=skin.rgb*shine*absorption;
- gl_FragColor=vec4(mix(pigment,vec3(.012,.147,.222),.55*haze*haze),skin.a*(1.-.42*haze));
+ gl_FragColor=vec4(mix(pigment,vec3(.012,.147,.222),.55*haze*haze),opacity*skin.a*(1.-.42*haze));
 }`);
 // Ventral view through glass. The shell lies behind the mantle and the muscular foot.
 const snail=texture(512,512,c=>{
@@ -724,8 +728,8 @@ void main(){
 const windowGL=`
 uniform vec4 screen;
 vec2 throughGlass(vec2 p,float depth,vec4 eye){
- float d=.10*screen.z*depth;
- p=vec2(eye.w,.5)+(p-vec2(eye.w,.5))*(1.+d*.133875);
+ float d=screen.z*depth;
+ p.x=eye.w+(p.x-eye.w)*(1.+d*.133875);
  float k=(eye.z-(eye.y-.5)*screen.x)/max(.08,eye.z+d+(p.y-eye.y)*screen.x);
  vec2 hit=eye.xy+(p-eye.xy)*k;
  return vec2(hit.x,.5+(hit.y-.5)/screen.y);
@@ -756,15 +760,13 @@ function jellyPose(i,t){
  const hero=i===22,far=i<12,dir=far?-1:1;
  const period=hero?242:far?486:337;
  const base=mod((hero?2.05:i*1.398+1.2)+dir*mod(t,period)/period*(span+2.4),span+2.4)-1.2;
- // A travelling local optical axis keeps the six-panel world path continuous.
- // depth=0 is the glass. Size follows focal length / distance.
+ // Dive phase spans the individual swimming range.
  const dive=hero?TAU*(t-5)/46:TAU*t/(38+1.3*i)+2.1*i;
- const depth=far?.58+.2*(1.-cos(dive)):.5-.5*cos(dive);
+ const depth=.5-.5*cos(dive);
  const tilt=.28-.53*sin(dive);
  const pitch=[sin(tilt),cos(tilt)];
  const radius=hero?.207:far?.036+.026*(1+sin(i*2.3)):.116+.039*sin(i*1.8);
- const scale=1/(1+2.55*depth);
- const r=radius*scale*(hero?1.53:far?2.33:1.49);
+ const r=radius*(hero?1.32:far?1.08:1.22);
  const wave=mod(t/43+i*.28,1)*TAU;
  // Long spatial waves shared by nearby animals, independent of the panel.
  const eddy=1.65*base-.245*t;
@@ -777,7 +779,7 @@ function jellyPose(i,t){
  const x=base+.105*sin(wave)+.044*sin(eddy)+thrust*sin(angle);
  const track=(hero?.365:.18+.48*mod(i*.618,1))+.112*sin(wave)+.037*cos(wave*2)
          +.027*cos(eddy)-thrust*cos(angle);
- const y=.44+(track-.44)*(.44+.56*scale);
+ const y=track;
  return {x,y,r,phase,angle,jet,depth,pitch,turn:current,drift:-.09*dir+.13*sin(wave)+.075*current};
 }
 // A shared clock, not per-frame integration, keeps the school identical on
@@ -881,7 +883,9 @@ function fishPose(i,t,age=Infinity,visits){
  // Ease through a head-on pose at each reversal, including alarm turns.
  const turn=1/(1+(speed/.065)**2);
  const dz=path.dz*speed+path.rate+.01104*cos(drift)*pace+.32*away*burst.slope;
- const bend=(1-turn)*dz+turn*side*.061;
+ // Convert route depth per second to the same units as sideways travel.
+ const reach=(i>=50?.9:1.65)*(water.tank||2800)/2800;
+ const bend=((1-turn)*dz+turn*side*.061)*reach/(.476*9/16);
  const yaw=-bend/Math.hypot(speed,bend);
  const y=path.y+.012*sin(u)+.024*sin(t*.54+i)+side*lane*(.055+.075*loose);
  const angle=Math.atan(path.dy*dir)+.068*cos(u)+.075*cos(t*.54+i);
@@ -915,9 +919,8 @@ function school(t,age,visits){
    const {i,burst,lift,away}=p;
    const z=Math.min(.99,Math.max(.01,p.depth+.024*Math.tanh(p.dz/.12)));
    p.depth=z+burst.fan*.45*((away>0?1:0)-z)*Math.abs(away);
-   const scale=1/(1+2.25*p.depth);
-   p.r=(.113+.012*(i%5))*scale;
-   p.y=.48+(p.y-.48+.074*Math.tanh(p.dy/.074))*(.38+.62*scale)+.182*lift*burst.fan;
+   p.r=(.113+.012*(i%5))*(i>=50?.83:.86);
+   p.y+=.074*Math.tanh(p.dy/.074)+.182*lift*burst.fan;
    p.angle=p.dir*Math.sqrt(Math.max(0,1-p.yaw*p.yaw))*(p.angle+.12*Math.tanh(p.turn/.12)+.31*lift*burst.slope);
  }
  return fish.sort((a,b)=>a.i-b.i);
@@ -927,7 +930,7 @@ function inhabitants(t,age,visits){
  // Preserve the hero and distribute remaining animals over all panels.
  for(let i=0;i<23;i++)if(i===22||(i*7)%22<water.density-1)list.push({i,...jellyPose(i,t)});
  list.push(...school(t,age,visits));
- return list.sort((a,b)=>b.depth-a.depth);
+ return list;
 }
 // World units are one LCD height. +Y points down, +depth behind the glass.
 // The glass plane is depth=-(Y-.5)*tan(tilt), so its centre never moves.
@@ -1000,17 +1003,39 @@ function cameraMotion(){
  };
 }
 let followEye;
-// Keep the authored composition at the reference distance of 2 m.
-// The reef and animals occupy the near 10% of the water column.
+// Depth limits in metres for a 2.8 m tank. All six panes share a world
+// origin, a viewing ray and a single far-to-near ordering with the reef.
 function parallaxPose(p,eye,screen){
- const edge=Math.min(1,Math.max(0,Math.min(p.x,span-p.x)/.75));
- const d=.10*screen[2]*p.depth*edge*edge*(3-2*edge);
- const ref=1+d*glassH/2;
- // Fish follow physical X coordinates. Undoing the neutral projection
- // here would move them sideways whenever a waypoint changes depth.
- const worldX=p.yaw!==undefined?p.x:eye[3]+(p.x-eye[3])*ref;
- const [x,y,k]=projectGlass(worldX,.5+(p.y-.5)*ref,d,eye,screen);
- p.x=x;p.y=y;p.r*=k*ref;
+ const fish=p.yaw!==undefined;
+ const [near,far]=fish?(p.i>=50?[.10,1]:[.15,1.8]):
+                  p.i===22?[.05,.80]:p.i<12?[1.2,2.5]:[.4,1.5];
+ const fraction=(near+(far-near)*p.depth)/2.8;
+ const d=screen[2]*fraction;
+ // Ease into the wings and fade only at the two ends of the entire
+ // wall. A close observer can see beyond the normal offscreen margins.
+ const side=p.x-span*.5;
+ const outer=Math.max(0,Math.abs(side)-span*.5+.9);
+ const worldX=p.x+Math.sign(side)*outer**3*.85;
+ const fade=Math.min(1,Math.max(0,(span*.5-Math.abs(side)+(fish?.2:.9))/.55));
+ p.opacity=fade*fade*(3-2*fade);
+ const worldY=p.y;
+ const [x,y,k]=projectGlass(worldX,worldY,d,eye,screen);
+ const dx=worldX-eye[0],dz=eye[2]+d;
+ if(fish){
+   const pitch=Math.atan2(eye[1]-worldY,Math.hypot(dx,dz));
+   // Rotate the body and paired fins into the viewer's horizontal basis.
+   const yaw=Math.atan2(p.yaw,p.dir*Math.sqrt(Math.max(0,1-p.yaw*p.yaw)))-Math.atan2(dx,dz);
+   p.viewFace=Math.cos(yaw)<0?-1:1;
+   p.viewYaw=Math.sin(yaw);
+   p.elevation=[Math.sin(pitch),Math.cos(pitch)];
+ }else{
+   const alongBell=(eye[1]-worldY)*Math.cos(p.angle)+dx*Math.sin(p.angle);
+   const underside=Math.atan2(alongBell,dz);
+   const tilt=Math.max(-1.25,Math.min(1.25,Math.atan2(p.pitch[0],p.pitch[1])-underside));
+   p.pitch=[Math.sin(tilt),Math.cos(tilt)];
+ }
+ p.depth=fraction;
+ p.x=x;p.y=y;p.r*=k;
 }
 // Three depth bands, interleaved with the swimmers. Coordinates are shared
 // across the whole wall, including hidden bezel gaps. Meshes are static.
@@ -1030,6 +1055,7 @@ uniform vec2 flow;
 uniform sampler2D n,bedMap;
 varying vec3 color,world;
 void main(){
+ if(world.y>1.0042)discard; // Below the horizontal sand plane.
  vec2 uv=world.xy+world.z*vec2(.57,.31);
  vec3 grains=texture2D(n,fract(uv*vec2(2.1,2.9))).rgb;
  float ray=texture2D(n,vec2(.095*(uv.x+.28*uv.y)+flow.x,flow.y)).r;
@@ -1304,8 +1330,8 @@ function reefVisible(b,view,eye,screen){
  let lo=Infinity,hi=-Infinity;
  const num=eye[2]-(eye[1]-.5)*screen[0];
  for(let j=0;j<4;j++){
-   const d=.10*screen[2]*(j&1?b.near:b.far),ref=1+d*.133875;
-   const y=((j&2?b.minY:b.maxY)+screen[3]-.5042-.5)*ref;
+   const d=screen[2]*(j&1?b.near:b.far),ref=1+d*.133875;
+   const y=(j&2?b.minY:b.maxY)+screen[3]-.5042-.5;
    const scale=num/Math.max(.08,num+d+y*screen[0]);
    const origin=eye[0]+(eye[3]*(1-ref)-eye[0])*scale;
    lo=Math.min(lo,origin+b.lo*ref*scale);
@@ -1371,14 +1397,16 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  const age=water.alarmAt?seconds-water.alarmAt/1000:Infinity;
  const creatures=inhabitants(t,age,head.length===16?head.slice(4):null);
  // Back-to-front fish use disjoint depth bands. Only reefs clear depth again.
+ for(const pose of creatures)parallaxPose(pose,eye,screen);
+ creatures.sort((a,b)=>b.depth-a.depth);
  let band=0;
  gl.clear(gl.DEPTH_BUFFER_BIT);
  let layer=0;
  for(const pose of creatures){
    while(layer<reefs.length && reefs[layer].depth>=pose.depth)
      drawReef(reefs[layer++],view,eye,light,flow,screen);
-   parallaxPose(pose,eye,screen);
-   const {i,x,y,r,phase,angle,jet,depth,turn,drift,pitch,yaw,dir,effort}=pose;
+   const {i,x,y,r,phase,angle,jet,depth,turn,drift,pitch,yaw,opacity,effort}=pose;
+   if(!opacity)continue;
    const focus=Math.min(1,Math.abs(depth-.17)*1.36+Math.max(0,.10-depth)*3);
    if(yaw!==undefined){
      if(!visible(x,1.2*r))continue;
@@ -1389,8 +1417,8 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
      const farZ=1-band++/101;
      gl.depthRange(farZ-.009,farZ);
      swimmer('tropical',+tropical,'view',view,'center',[x,y],'radius',r,'rot',[cos(angle),sin(angle)],
-            'phase',phase,'finPhase',mod(5.1*t+i*2,TAU),'face',dir,'yaw',yaw,'effort',effort,
-            'depthFade',focus,'haze',depth);
+            'phase',phase,'finPhase',mod(5.1*t+i*2,TAU),'face',pose.viewFace,'yaw',pose.viewYaw,'elevation',pose.elevation,'effort',effort,
+            'depthFade',focus,'haze',depth,'opacity',opacity);
      (low||r*canvas.height<68?distantFish:fishGrid)();
      gl.depthRange(0,1);
      gl.disable(gl.DEPTH_TEST);
@@ -1405,11 +1433,11 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
    const flash=Math.max(0,1-Math.abs(x-crest)/1.25);
    const glow=water.glow*(1+.43*(.5+.5*sin(phase-.7))**3)+1.35*flash*flash+warningGlow(age,i);
    const args=['view',view,'center',[x,y],'rot',[cos(angle),sin(angle)],'radius',r,'tint',tint];
-   halo(...args,'gain',.105*glow);quad();
-   const motion=['pitch',pitch,'phase',phase,'t',mod(t,TAU*5),'glow',glow];
-   silk(...args,...motion,'pixels',canvas.height,'drift',drift,'jet',jet,'turn',turn);strands();
+   halo(...args,'gain',.105*glow*opacity);quad();
+   const motion=['pitch',pitch,'phase',phase,'t',mod(t,TAU*5)];
+   silk(...args,...motion,'glow',glow*opacity,'pixels',canvas.height,'drift',drift,'jet',jet,'turn',turn);strands();
    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-   dome(...args,...motion,'eye',eye,'screen',screen,'level',.5-(water.surface||175)*.001/glassH,'light',light,'flow',flow,'detail',far||(low&&!hero)?0:1,'depthFade',focus,'haze',depth);bell();
+   dome(...args,...motion,'glow',glow,'eye',eye,'screen',screen,'level',.5-(water.surface||175)*.001/glassH,'light',light,'flow',flow,'detail',far||(low&&!hero)?0:1,'depthFade',focus,'haze',depth,'opacity',opacity);bell();
  }
  while(layer<reefs.length)drawReef(reefs[layer++],view,eye,light,flow,screen);
  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
