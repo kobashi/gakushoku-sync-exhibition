@@ -86,3 +86,39 @@ class Tracking(unittest.TestCase):
             req.rfile, req.wfile = io.BytesIO(raw), io.BytesIO()
             server['handle_view'](req)
             self.assertEqual(req.code, 400)
+
+
+class WalkTests(unittest.TestCase):
+    def test_camera_bias_direction_and_timeout(self):
+        walk = server['WalkMotion']()
+        target = [30, -10, 300]
+        for panel in (1, 2, 3):
+            for t in (0, 125, 250):
+                walk.observe(panel, t, [t*.12, -t*.05, 250+panel*40-t*.1])
+            self.assertEqual(walk.direction(300, target),
+                             [0, 0, 0] if panel == 1 else [1, -1, -1 if panel == 3 else 0])
+        self.assertEqual(walk.direction(300, None), [0]*3)
+        self.assertEqual(walk.direction(300, [130, -10, 300]), [0]*3)
+        self.assertEqual(walk.direction(700, target), [0]*3)
+
+    def test_disagreement_and_duplicates(self):
+        walk = server['WalkMotion']()
+        for panel in (1, 2, 3):
+            for t in (0, 125, 250):
+                walk.observe(panel, t, [t*(.1 if panel < 3 else -.1), 0, 160+panel*60])
+                walk.observe(panel, t, [0, 20, 400])
+        self.assertEqual(walk.direction(300, [0, 0, 260]), [0]*3)
+
+    def test_walk_response(self):
+        water = server['WATER']
+        saved = water.copy()
+        try:
+            water.update(motion='euro', fusion='assist')
+            view = server['Viewpoint']()
+            for t in (100000, 100125, 100250):
+                for panel in (1, 2):
+                    snap = view.update(t, panel, [3.+(t-100000)*.002, 0., .06], stamp=t)
+            self.assertEqual(snap['walk'], [1, 0, 0])
+            self.assertEqual(view.update(t+600, 2, None)['walk'], [0]*3)
+        finally:
+            water.update(saved)

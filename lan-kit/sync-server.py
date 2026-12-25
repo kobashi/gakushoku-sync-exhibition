@@ -866,6 +866,7 @@ def _water_command(cmd, data):
                 VIEW.euro, VIEW.euro_at = [], None
                 VIEW.source = VIEW.accepted = VIEW.jump = None
                 VIEW.velocity = [0., 0., 0.]
+                VIEW.walk = WalkMotion()
                 VIEW.seen.clear()
                 VIEW.history.clear()
                 VIEW.raw = None
@@ -1580,6 +1581,51 @@ def eye_cm(eye):
     return [(eye[0]-3)*pitch, eye[1]*pitch, 13.8564/eye[2]]
 
 
+class WalkMotion(object):
+    """Confirm motion within each camera before comparing directions."""
+    def __init__(self):
+        self.tracks = {}
+        self.votes = {}
+
+    def observe(self, panel, at, point):
+        track = self.tracks.get(panel, [])
+        if track and at <= track[-1][0]:
+            return
+        if track and at-track[-1][0] > 370:
+            track = []
+        track = [(t, p) for t, p in track if at-t <= 520]
+        track.append((at, point))
+        self.tracks[panel] = track
+        self.votes.pop(panel, None)
+        elapsed = at-track[0][0]
+        if elapsed < 200:
+            return
+        start = track[0][1]
+        mid = min(track, key=lambda q: abs(at-q[0]-elapsed*.5))[1]
+        speeds = []
+        for i, threshold in enumerate((32, 18, 45)):
+            a, b = mid[i]-start[i], point[i]-mid[i]
+            speed = (a+b)*1000./elapsed  # cm/s
+            # Sparse updates can repeat one position. Require a consistent
+            # direction across cameras; depth needs a third camera.
+            valid = a*b >= 0
+            speeds.append(speed if valid and threshold <= abs(speed) <= 300 else 0.)
+        self.votes[panel] = (at, point, speeds)
+
+    def direction(self, now, target):
+        result = [0, 0, 0]
+        if not target:
+            return result
+        nearby = [v for at, p, v in self.votes.values()
+                  if 0 <= now-at <= 380 and abs(p[0]-target[0]) < 55
+                  and abs(p[1]-target[1]) < 40 and abs(p[2]-target[2]) < 110]
+        for i in range(3):
+            votes = [v[i] for v in nearby if v[i]]
+            if len(votes) >= (3 if i == 2 else 2) and min(votes)*max(votes) > 0:
+                result[i] = 1 if votes[0] > 0 else -1
+        return result
+
+
 class Viewpoint(object):
     def __init__(self):
         self.multi = MultiView(WATER)
@@ -1594,6 +1640,7 @@ class Viewpoint(object):
         self.approach = [0.]*6
         self.visits = [0.]*6
 
+        self.walk = WalkMotion()
         self.samples = {}
         self.range_scale = 1.
         self.anchor = self.anchor_at = None
@@ -1743,6 +1790,8 @@ class Viewpoint(object):
         if WATER["fusion"] in ("multi", "assist"):
             self.multi.observe(now, panel, stamp, box, aspect)
         if face:
+            if euro:
+                self.walk.observe(panel, self.samples[panel][1], eye_cm(face))
             self.seen[panel] = (now, face)
             self.boxes[panel] = box
         self.seen = dict((k, v) for k, v in self.seen.items() if now-v[0] < 380)
@@ -1817,6 +1866,7 @@ class Viewpoint(object):
             self.visits[i] += (self.approach[i]-old)*dt/(1650.+dt)
             rates.append((self.approach[i]-self.visits[i])/1.65)
         return {"now": now, "eye": list(self.eye),
+                "walk": self.walk.direction(now, self.raw if euro and self.input_source else None),
                 "waypoints": [round(x,5) for x in self.visits+rates],
                 "hint": self.multi.hint(now, panel) if self.owner is not None else None}
 

@@ -360,7 +360,7 @@
         body:JSON.stringify({panel,face,box,seq,drawn,detail,...report,...cardData,...(box&&(multi||euro)&&measured?
           {stamp:measured,aspect:+(video.videoWidth/video.videoHeight).toFixed(5)}:{})}),signal:AbortSignal.timeout(500)});
       if(!res.ok)throw Error('server');
-      const {now,eye,hint,waypoints,calibration:mode,jitter,room:scene}=await res.json();
+      const {now,eye,hint,walk,waypoints,calibration:mode,jitter,room:scene}=await res.json();
       roomPoll(scene);
       if(!jitter||performance.now()>=logUntil)loggedFrames.length=loggedChecks.length=0;
       logUntil=jitter?performance.now()+750:0;
@@ -372,7 +372,7 @@
       }else scan.guideAt=undefined;
       if(!Array.isArray(eye)||eye.length!==4||!eye.every(Number.isFinite))throw Error('eye');
       eye.push(...(Array.isArray(waypoints)&&waypoints.length===12?waypoints:Array(12).fill(0)));
-      buffer.push({now,eye,received:performance.now()});
+      buffer.push({now,eye,walk,received:performance.now()});
       if(buffer.length>5)buffer.shift();
       link=true;
     }catch{
@@ -394,6 +394,7 @@
       if(sample.now>=target){b=sample;break}
       a=sample;
     }
+    window.walkDirection=age<220&&b.eye[3]>.95&&target-b.now<180?b.walk:null;
     const u=Math.max(0,Math.min(1,(target-a.now)/Math.max(1,b.now-a.now)));
     for(let i=0;i<eye.length;i++){
       // A neutral sample carries a dummy face width of zero. Never interpolate

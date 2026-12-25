@@ -40,3 +40,19 @@ assert.equal(window.aquariumEye()[2],.07);
 buffer.push({now:1100,received:1100,eye:buffer[0].eye});
 clock.now=()=>1170;
 assert.equal(window.aquariumEye()[2],.07);
+
+// A confirmed walk can catch up faster, but only on matching axes.
+for(const fps of [15,30,60]){
+ const follow=cameraMotion(),dt=1000/fps;
+ follow([6,.5,2/.26775],0,.04);
+ const pos=follow([12,-3,4/.26775],dt,.04,[1,1,1]);
+ const speeds=pos.map((x,i)=>Math.abs(x-[6,.5,2/.26775][i])*.26775/Math.min(.065,dt/1000));
+ for(const [i,v] of [1.85,.29,1.35].entries())assert(Math.abs(speeds[i]-v)<1e-6);
+}
+buffer.push({now:1200,received:1200,eye:[4,.2,.07,1,...Array(12).fill(0)],walk:[1,0,0]});
+clock.now=()=>1320;
+window.aquariumEye();
+assert.deepEqual(window.walkDirection,[1,0,0]);
+clock.now=()=>1600;
+window.aquariumEye();
+assert.equal(window.walkDirection,null);

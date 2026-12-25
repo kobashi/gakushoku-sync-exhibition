@@ -953,15 +953,17 @@ function observer(head){
 // Limit the error fed to a critically damped spring to bound its velocity.
 function cameraMotion(){
  const position=[span*.5,.5,2/glassH],velocity=[0,0,0];
- const limits=[.85,.29,.58]; // metres/second
+ const limits=[.85,.29,.58],walking=[1.85,.85,1.35]; // metres/second
  let last;
- return (eye,ms,tau)=>{
+ return (eye,ms,tau,walk)=>{
    const dt=last===undefined?0:Math.max(0,Math.min(.065,(ms-last)*.001));
    last=ms;
    for(let i=0;i<3;i++){
      if(tau){
-       const limit=limits[i]*dt/glassH;
-       const step=(eye[i]-position[i])*(1-Math.exp(-dt/tau));
+       // Accelerate only along a confirmed movement, never away from the target.
+       const fast=walk?.[i]*(eye[i]-position[i])>0;
+       const limit=(fast?walking[i]:limits[i])*dt/glassH;
+       const step=(eye[i]-position[i])*(1-Math.exp(-dt/(fast?tau*.5:tau)));
        position[i]+=Math.max(-limit,Math.min(limit,step));
        velocity[i]=0;
        eye[i]=position[i];
@@ -1320,7 +1322,7 @@ function draw(seconds,head=window.aquariumEye?.()||[3,0,0,0]){
  if(interaction==='1'&&fixed===null&&!overview){
    if(!followEye)followEye=cameraMotion();
    const target=window.logViewActive?[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100]:null;
-   followEye(eye,performance.now(),water.motion==='euro'?(water.euroTune?.[12]||40)*.001:0);
+   followEye(eye,performance.now(),water.motion==='euro'?(water.euroTune?.[12]||40)*.001:0,window.walkDirection);
    if(cameraDebug||target)window.drawnEye=[(eye[0]-span*.5)*glassH*100,(eye[1]-.5)*glassH*100,eye[2]*glassH*100];
    if(target)window.logViewFrame(target,window.drawnEye);
  }
@@ -1452,7 +1454,7 @@ if(interaction==='demo'){
  };
 }else if(interaction==='1'&&!overview&&fixed===null){
  const tracker=document.createElement('script');
- tracker.src='head/view.js?v=15';
+ tracker.src='head/view.js?v=16';
  tracker.onerror=()=>{window.cameraMetrics=()=>({camera:'detector'});window.aquariumStatus=()=>'  tracker unavailable'};
  const scanner=document.createElement('script');
  scanner.src='head/zoom.js?v=3';
