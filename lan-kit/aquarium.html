@@ -1190,25 +1190,37 @@ function buildReef(layer){
  }
  function fan(x,y,z,size,paint){
    anchor(x,z);
-   function twig(x,y,z,dir,len,level){
+   // Give whole branch families a forward or backward lean. Keep the
+   // original random sequence so other objects stay in the same places.
+   const side=sin(17*x)>0?1:-1;
+   function twig(x,y,z,dir,len,level,lean){
      const end=dir+.36*(rnd()-.5);
-     const X=x+sin(end)*len,Y=y-cos(end)*len,Z=z+len*(rnd()-.5)*.85;
+     const jitter=rnd()-.5;
+     const dz=front?lean+.54*jitter:.85*jitter;
+     const X=x+sin(end)*len,Y=y-cos(end)*len,Z=z+len*dz;
      tube(x,y,z,X,Y,Z,len*.11+.001,len*.068+.0007,paint);
      if(level>0){
-       twig(X,Y,Z,end*.74-.23-rnd()*.45,len*(.64+.23*rnd()),level-1);
-       twig(X,Y,Z,end*.74+.23+rnd()*.45,len*(.63+.22*rnd()),level-1);
+       twig(X,Y,Z,end*.74-.23-rnd()*.45,len*(.64+.23*rnd()),level-1,.78*lean-.095);
+       twig(X,Y,Z,end*.74+.23+rnd()*.45,len*(.63+.22*rnd()),level-1,.78*lean+.095);
      }
    }
-   for(let i=-2;i<=2;i++)twig(x,y,z,i*.5,size*(.19+rnd()*.15),4);
+   for(let i=-2;i<=2;i++){
+     const lean=side*[.11,-.34,.06,.34,-.13][i+2];
+     twig(x,y,z,i*.5,size*(.19+rnd()*.15),4,lean);
+   }
  }
  function grass(x,y,z,h,paint){
    anchor(x,z);
    for(let i=0;i<14;i++){
      const a=rnd()*TAU,s=h*(.42+.76*rnd()),bend=(rnd()-.5)*s;
+     // Bend the blades away from a shared root and twist the ribbon
+     // across its width so the narrow side remains visible on a turn.
+     const reach=front?s*(i%2?1:-1)*(.22+.12*cos(a)):0;
      grid(2,13,(u,v)=>{
        const w=.045*s*(1-v*v)*cos(v*4+a);
        return [x+.031*cos(a)+v*bend+.086*s*sin(a+v*6)*v+(2*u-1)*w,
-         y-v*s,z+.02*sin(a)+.015*v*cos(a+v*5)+u*.005,.5+.65*v];
+         y-v*s,z+.02*sin(a)+.015*v*cos(a+v*5)+u*.005
+           +reach*v*(.42+.58*v)+(front?(2*u-1)*.034*s*(1-v*v)*sin(v*4+a):0),.5+.65*v];
      },paint);
    }
  }
